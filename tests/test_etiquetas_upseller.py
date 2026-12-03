@@ -63,13 +63,13 @@ class TestLeitura(unittest.TestCase):
 
     def test_rodape_variacao_e_quantidade_fora_de_ordem(self):
         e = next(x for x in self.etqs if x['pagina'] == 0)
-        self.assertEqual(e['itens'], [{'sku_original': 'VP4O_15m2', 'sku': 'VP4O_15m2', 'variacao': 'Mantatec Vp50',
+        self.assertEqual(e['itens'], [{'sku_original': 'VP4O_15m2', 'sku': 'VP40_15m2', 'variacao': 'Mantatec Vp50',
                                        'descricao': 'Tecido Estruturante Mantatec Vp50 Para Impermeabilizacao De 1,5 M X 10 M', 'qtd': 1}])
         self.assertEqual((e['plataforma'], e['envio'], e['despachar'], e['upseller']), ('ML', '48648402000', 'sabado 28/nov', 'UP51AX068900'))
 
     def test_varios_produtos_e_numero_dentro_do_titulo(self):
         e = next(x for x in self.etqs if x['pagina'] == 1)
-        self.assertEqual([(i['sku'], i['qtd']) for i in e['itens']], [('DREN0_1OO_25', 2), ('VP4O_40m2', 1), ('ACR_10', 3)])
+        self.assertEqual([(i['sku'], i['qtd']) for i in e['itens']], [('DRENO_100_25', 2), ('VP40_40m2', 1), ('ACR_10', 3)])
         self.assertEqual(e['grupo'], 'ACR')       # a família vem do SKU que fica primeiro na ordem alfabética
 
     def test_ordem_alfabetica_e_sem_sku_no_fim(self):
@@ -81,9 +81,27 @@ class TestLeitura(unittest.TestCase):
         self.assertEqual((shopee['conta'], shopee['pedido']), ('Shopee', '261203VYB7PQ3G'))
 
     def test_sku_legivel(self):
-        self.assertEqual(etiquetas.sku_legivel('SUPƐR_PR0_M@RF'), 'SUPER_PR0_MARF')
+        self.assertEqual(etiquetas.sku_legivel('SUPƐR_PR0_M@RF'), 'SUPER_PRO_MARF')
+        self.assertEqual(etiquetas.sku_legivel('DR£N0_1OO_1O'), 'DRENO_100_10')           # 0/O trocados de propósito
+        self.assertEqual(etiquetas.sku_legivel('GR@N!T!N@_2Okg'), 'GRANITINA_20kg')
+        self.assertEqual(etiquetas.sku_legivel('C0NDU!T£_3.4p0l_1Om'), 'CONDUITE_3.4pol_10m')
+        self.assertEqual(etiquetas.sku_legivel('VP4O_4Om2'), 'VP40_40m2')
         self.assertEqual(etiquetas.sku_legivel('Cadеira'), 'Cadeira')         # "е" cirílico
         self.assertEqual(etiquetas.grupo_do_sku('VP4O_40m2'), 'VP')
+
+    def test_conta_pelo_remetente(self):
+        self.assertEqual(etiquetas.conta_do_remetente('MOGICOR DISTRIBUIDORA LTD #1259113738\nAvenida X'), 'ML44')
+        self.assertEqual(etiquetas.conta_do_remetente('VEDAPRO DISTRIBUIDORA EIR #201547462\n'), 'ML19')
+        self.assertEqual(etiquetas.conta_do_remetente('OUTRA LOJA #999999999\n'), '')
+        e = next(x for x in self.etqs if x['pagina'] == 0)
+        self.assertEqual(e['conta'], 'ML44')             # o PDF de teste usa o remetente da MOGICOR
+
+    def test_rodape_do_pdf_real(self):
+        # como vem no PDF do UpSeller de 03/12/2026: sem título, e a quantidade > 1 entre parênteses na linha de baixo
+        _, itens = etiquetas._rodape('SKU: 1; Total Items: 2; #UP51AX068261; Deadline:04/12/2026\n1. GR@N!T!N@_2Okg (Branco)\n( *2 )\n')
+        self.assertEqual([(i['sku'], i['variacao'], i['qtd']) for i in itens], [('GRANITINA_20kg', 'Branco', 2)])
+        _, itens = etiquetas._rodape('SKU: 1; Total Items: 1; #UP51AX068367; Deadline:04/12/2026\n1. K!T_2un_M@NT@T£C_4_C£R@M!C@ (Cerâmica,Cerâmica)\n*1\n')
+        self.assertEqual([(i['sku'], i['variacao'], i['qtd']) for i in itens], [('KIT_2un_MANTATEC_4_CERAMICA', 'Cerâmica,Cerâmica', 1)])
 
     def test_gerar_pdf_10x15(self):
         saida = etiquetas.gerar(self.pdf, self.etqs)
@@ -150,6 +168,25 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'erro': ''})
         self.assertEqual(len(d['info']), 1)            # '123' não é nº de envio válido e nem é consultado
 
+    def test_ml_pedido_pelos_itens_do_envio_e_conta_da_etiqueta_primeiro(self):
+        chamadas = []
+
+        def get(url, headers=None, timeout=None):
+            chamadas.append((headers['Authorization'], url.rsplit('/', 2)[-2:]))
+            if headers['Authorization'] != 'Bearer tk-ML19':
+                return Resp(403)
+            if url.endswith('/shipments/48711291192'):
+                return Resp(200, {'status': 'ready_to_ship'})                 # sem order_id
+            if url.endswith('/shipments/48711291192/items'):
+                return Resp(200, [{'order_id': 2000014000001, 'item_id': 'MLB1'}])
+            if url.endswith('/orders/2000014000001'):
+                return Resp(200, {'id': 2000014000001, 'pack_id': None})
+            return Resp(404)
+        with mock.patch.object(fontes, 'token', side_effect=lambda c: 'tk-' + c), mock.patch.object(fontes._SESS, 'get', side_effect=get):
+            d = self.c.post('/api/etiquetas/ml', json={'envios': ['48711291192'], 'contas': {'48711291192': 'ML19'}}).get_json()
+        self.assertEqual((d['info'][0]['conta'], d['info'][0]['venda'], d['info'][0]['erro']), ('ML19', '2000014000001', ''))
+        self.assertEqual(chamadas[0][0], 'Bearer tk-ML19')                  # a conta lida na etiqueta vem primeiro
+
     def test_gerar_com_extras(self):
         extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}
         r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'extras': json.dumps(extras), 'hora': '15:30'})
@@ -157,7 +194,7 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(r.mimetype, 'application/pdf')
         doc = fitz.open(stream=r.data, filetype='pdf')
         textos = [doc[i].get_text() for i in range(doc.page_count)]
-        vp = next(t for t in textos if 'VP4O_15m2' in t and 'Mantatec' in t)
+        vp = next(t for t in textos if 'VP40_15m2' in t and 'Mantatec' in t)
         self.assertIn('ML44', vp)
         self.assertIn('Pedido 2000099', vp)
         self.assertIn('sáb 28/11 15:30', vp)

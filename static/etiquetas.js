@@ -71,7 +71,8 @@ async function buscarMl(){
   for (const lote of lotes) {
     progresso('Buscando conta e nº da venda no Mercado Livre… ' + feitos + ' de ' + envios.length, 10 + 60 * feitos / envios.length);
     try {
-      const d = await json('/api/etiquetas/ml', {envios: lote});
+      const contas = {}; for (const e of ETQS) if (lote.includes(e.envio) && e.conta) contas[e.envio] = e.conta;
+      const d = await json('/api/etiquetas/ml', {envios: lote, contas});
       for (const i of d.info) porEnvio[i.envio] = i;
       (d.avisos || []).forEach(a => avisos.add(a));
     } catch (e) { avisos.add('Mercado Livre: ' + e.message); break; }
@@ -86,9 +87,9 @@ async function buscarMl(){
     e.erro_ml = i.erro || '';
     EXTRAS[e.pagina] = {conta: i.conta || '', pedido: i.venda || '', coleta_dt: i.coleta_dt || ''};
   }
-  const semConta = ETQS.filter(e => e.envio && e.plataforma === 'ML' && !e.conta).length;
+  const semConta = ETQS.filter(e => e.envio && e.plataforma === 'ML' && !e.pedido).length;
   desenhar();
-  AVISO_ML = ([...avisos].join(' ') + (semConta ? ' ' + semConta + ' etiqueta(s) do ML ficaram sem a conta e o nº da venda (saem só com o nº do envio).' : '')).trim();
+  AVISO_ML = ([...avisos].join(' ') + (semConta ? ' ' + semConta + ' etiqueta(s) do ML ficaram sem o nº do pedido (saem com o nº do envio; veja o motivo na coluna Pedido).' : '')).trim();
 }
 
 async function gerar(){

@@ -30,9 +30,30 @@ class PdfInvalido(ValueError):
 _DISFARCES = {'@': 'A', '$': 'S', '!': 'I', '|': 'I', '€': 'E', '£': 'E', '§': 'S', 'ª': 'A', '°': 'O', 'º': 'O', 'ø': 'O', 'Ø': 'O'}
 
 
+def zero_ou_o(t):
+    """No SKU do ML o 0 e o O são trocados de propósito (DR£N0_1OO_1O = DRENO_100_10). Cada 0/O vira o que combina
+    com o vizinho: depois de número é zero, depois de letra é O; no começo de um pedaço, olha o próximo."""
+    saida = []
+    for i, c in enumerate(t):
+        if c in '0O':
+            ant = saida[-1] if saida else ''
+            prox = t[i + 1] if i + 1 < len(t) else ''
+            if ant.isdigit():
+                c = '0'
+            elif ant.isalpha():
+                c = 'o' if ant.islower() else 'O'
+            elif prox.isdigit():
+                c = '0'
+            elif prox.isalpha() and prox not in '0O':
+                c = 'O'
+        saida.append(c)
+    return ''.join(saida)
+
+
 def sku_legivel(s):
-    """'SUPƐR_Pr0_M@RF' -> 'SUPER_Pr0_MARF': troca os disfarces por letras normais, tira acentos e o que não for letra,
-    número ou separador simples. Os números ficam como estão (VP40 continua VP40)."""
+    """'SUPƐR_PR0_M@RF_1OOml' -> 'SUPER_PRO_MARF_100ml': troca os disfarces por letras normais (@ = A, £/Ɛ = E, ! = I,
+    letras gregas/cirílicas), acerta 0/O pelo vizinho (`zero_ou_o`), tira acentos e o que não for letra, número ou
+    separador simples."""
     saida = []
     for c in str(s or ''):
         c = _DISFARCES.get(c, c)
@@ -44,7 +65,7 @@ def sku_legivel(s):
         saida.append(c if c.isascii() else '')
     t = ''.join(saida)
     t = re.sub(r'[^A-Za-z0-9_\-/.,+ ]', '', t)
-    return re.sub(r'\s+', ' ', t).strip()
+    return zero_ou_o(re.sub(r'\s+', ' ', t).strip())
 
 
 def texto_legivel(s):
@@ -73,6 +94,12 @@ def grupo_do_sku(sku):
 # ---------------------------------------------------------------- leitura
 _RE_RODAPE = re.compile(r'SKU\s*:\s*(\d+)\s*;\s*Total\s*Items?\s*:\s*(\d+)\s*;?(.*)$', re.I | re.S)
 _RE_UPSELLER = re.compile(r'#?\b(UP[0-9A-Z]{8,14})\b')
+_RE_VENDEDOR = re.compile(r'^\s*(.{3,80}?)\s*#(\d{6,12})\s*$', re.M)
+# Conta pelo remetente da etiqueta do ML ("MOGICOR DISTRIBUIDORA LTD #1259113738"): vale mesmo sem acesso ao ML.
+# MOGICOR = ML44 (conferido no UpSeller em 03/12/2026: pedido UP51AX068021 da loja "Mercado Livre 44");
+# VEDAPRO = ML19 (confirmado pelo dono em 03/12/2026). A consulta ao ML, quando funciona, confirma ou corrige.
+CONTA_POR_VENDEDOR = {'1259113738': 'ML44', '201547462': 'ML19'}
+CONTA_POR_NOME = (('MOGICOR', 'ML44'), ('VEDAPRO', 'ML19'))
 _RE_ENVIO = re.compile(r'Envio\s*:?\s*(\d[\d\s]{8,14}\d)', re.I)
 _RE_DESPACHAR = re.compile(r'Despachar\s*:\s*([^\n]{3,30})', re.I)
 _RE_DEADLINE = re.compile(r'Deadline\s*:\s*(\d{2}/\d{2}/\d{4})', re.I)
@@ -110,7 +137,7 @@ def _separa_itens(resto):
         q = re.search(r'\*\s*(\d{1,4})\b', trecho)
         if not q:
             continue
-        corpo = (trecho[:q.start()] + ' ' + trecho[q.end():]).strip()
+        corpo = re.sub(r'\(\s*\)', ' ', trecho[:q.start()] + ' ' + trecho[q.end():]).strip()     # 'SKU (Branco) ( *2 )'
         saida.append((re.sub(r'\s+', ' ', corpo), int(q.group(1))))
     return saida
 
@@ -141,6 +168,17 @@ def _rodape(texto):
     return {'skus': int(m.group(1)), 'total': int(m.group(2))}, itens
 
 
+def conta_do_remetente(texto):
+    """ML19/ML44 pelo remetente impresso na etiqueta do ML ('' se não reconhecer)."""
+    for nome, num in _RE_VENDEDOR.findall(texto or ''):
+        if num in CONTA_POR_VENDEDOR:
+            return CONTA_POR_VENDEDOR[num]
+        for chave, conta in CONTA_POR_NOME:
+            if chave in nome.upper():
+                return conta
+    return ''
+
+
 def _ler_pagina(pg, n):
     texto = pg.get_text('text') or ''
     cont, itens = _rodape(texto)
@@ -157,7 +195,7 @@ def _ler_pagina(pg, n):
     desp = _RE_DESPACHAR.search(texto)
     dl = _RE_DEADLINE.search(texto)
     return {
-        'pagina': n, 'plataforma': plat, 'conta': {'ML': '', 'SHOPEE': 'Shopee', 'TIKTOK': 'TikTok'}.get(plat, ''),
+        'pagina': n, 'plataforma': plat, 'conta': conta_do_remetente(texto) if plat == 'ML' else {'SHOPEE': 'Shopee', 'TIKTOK': 'TikTok'}.get(plat, ''),
         'itens': itens, 'total_itens': (cont or {}).get('total') or sum(i['qtd'] for i in itens),
         'envio': re.sub(r'\s', '', env.group(1)) if env else '', 'pedido': pedido, 'upseller': ups.group(1) if ups else '',
         'despachar': desp.group(1).strip() if desp else '', 'deadline': dl.group(1) if dl else '',
@@ -239,7 +277,8 @@ def _pedacos(texto, sku):
     return [p + ' ' for p in texto.split(' ')]
 
 
-def _quebra(texto, fonte, tam, largura, sku=False):
+def _quebra(texto, fonte, tam, largura, sku=False, cortes=None):
+    """Quebra em linhas. `cortes` (lista) recebe True se alguma palavra precisou ser cortada no meio."""
     linhas, atual = [], ''
     for pedaco in _pedacos(texto, sku):
         if _larg((atual + pedaco).rstrip(), fonte, tam) <= largura:
@@ -249,6 +288,8 @@ def _quebra(texto, fonte, tam, largura, sku=False):
             linhas.append(atual.rstrip())
         atual = ''
         while _larg(pedaco.rstrip(), fonte, tam) > largura and len(pedaco.rstrip()) > 1:    # pedaço maior que a linha: corta
+            if cortes is not None:
+                cortes.append(True)
             k = len(pedaco)
             while k > 1 and _larg(pedaco[:k], fonte, tam) > largura:
                 k -= 1
@@ -261,11 +302,13 @@ def _quebra(texto, fonte, tam, largura, sku=False):
 
 
 def _cabe(texto, fonte, largura, altura, maximo, minimo=6, max_linhas=4, sku=False):
-    """Maior tamanho de letra em que o texto cabe na caixa (quebrando em linhas)."""
+    """Maior tamanho de letra em que o texto cabe na caixa (quebrando em linhas). No SKU, só aceita cortar uma palavra
+    no meio (GRANITI/NA) se nem no menor tamanho ela couber inteira."""
     tam = maximo
     while tam > minimo:
-        linhas = _quebra(texto, fonte, tam, largura, sku)
-        if len(linhas) <= max_linhas and len(linhas) * tam * 1.08 <= altura:
+        cortes = []
+        linhas = _quebra(texto, fonte, tam, largura, sku, cortes)
+        if len(linhas) <= max_linhas and len(linhas) * tam * 1.08 <= altura and not (sku and cortes):
             return tam, linhas
         tam -= 0.5
     return minimo, _quebra(texto, fonte, minimo, largura, sku)[:max_linhas]
@@ -301,10 +344,12 @@ def _area_original(src):
     (nº UP… e data) nem o "1/1"."""
     pagina = src.rect
     blocos = src.get_text('blocks') or []
-    corte = pagina.y1
+    corte, topo = pagina.y1, pagina.y0
     for b in blocos:
         if _RE_RODAPE.search(b[4] or ''):
             corte = min(corte, b[1])
+        elif re.match(r'^\s*#?UP[0-9A-Z]{8,}', b[4] or '') and b[3] < pagina.height * 0.15:
+            topo = max(topo, b[3])            # cabeçalho "UP… data hora  1/50" fica de fora do recorte
     caixas = []
     try:
         for d in src.get_drawings():
@@ -323,7 +368,7 @@ def _area_original(src):
         if re.match(r'^\d+/\d+$', t) or re.match(r'^#?UP[0-9A-Z]{8,}', t):
             continue
         caixas.append(fitz.Rect(b[:4]))
-    limite = fitz.Rect(pagina.x0, pagina.y0, pagina.x1, corte)
+    limite = fitz.Rect(pagina.x0, topo, pagina.x1, corte)
     caixas = [c & limite for c in caixas]
     caixas = [c for c in caixas if not c.is_empty and c.width > 0.5 and c.height > 0.5]
     if not caixas:
@@ -494,14 +539,28 @@ def _get(tk, caminho):
     return None, 'sem resposta'
 
 
-def info_envio_ml(envio, tokens):
+def _pedido_do_envio(tk, envio, sh):
+    """Id do pedido do envio: `order_id` do envio; se não vier, os itens do envio (`/shipments/{id}/items`)."""
+    ped = sh.get('order_id') if isinstance(sh, dict) else None
+    if ped:
+        return str(ped)
+    itens, _ = _get(tk, '/shipments/%s/items' % envio)
+    for it in itens if isinstance(itens, list) else []:
+        if isinstance(it, dict) and it.get('order_id'):
+            return str(it['order_id'])
+    return ''
+
+
+def info_envio_ml(envio, tokens, conta_provavel=''):
     """{envio, conta, pedido, venda, coleta_dt, erro}: acha de qual conta é o envio (só a dona lê) e o nº da venda
-    (carrinho/pack_id quando houver, como o ML mostra). `tokens` = {conta: token}."""
+    (carrinho/pack_id quando houver, que é o nº que o ML mostra em Vendas; senão o id do pedido).
+    `tokens` = {conta: token}; a conta lida na etiqueta (`conta_provavel`) é tentada primeiro."""
     saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'erro': ''}
     if not _RE_NUM.match(str(envio or '')):
         saida['erro'] = 'nº de envio inválido'
         return saida
-    for conta, tk in tokens.items():
+    ordem = sorted(tokens.items(), key=lambda kv: kv[0] != conta_provavel)
+    for conta, tk in ordem:
         sh, erro = _get(tk, '/shipments/%s' % envio)
         if not isinstance(sh, dict):
             saida['erro'] = erro
@@ -511,13 +570,15 @@ def info_envio_ml(envio, tokens):
         lim = ((sh.get('lead_time') or {}).get('estimated_handling_limit') or {}).get('date') or ''
         if re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', str(lim)):
             saida['coleta_dt'] = str(lim)[:16]
-        ped = sh.get('order_id')
+        ped = _pedido_do_envio(tk, envio, sh)
         if ped:
-            saida['pedido'] = str(ped)
+            saida['pedido'] = ped
             od, _ = _get(tk, '/orders/%s' % ped)
             saida['venda'] = str((od or {}).get('pack_id') or ped)
+        else:
+            saida['erro'] = 'o Mercado Livre não informou o pedido deste envio'
         return saida
-    saida['erro'] = saida['erro'] or 'envio não encontrado nas contas'
+    saida['erro'] = 'não consegui ler o envio no Mercado Livre (%s)' % (saida['erro'] or 'sem resposta')
     return saida
 
 

@@ -227,6 +227,7 @@ def api_etiquetas_ml():
     try:
         c = request.get_json(silent=True) or {}
         lista = [str(x) for x in (c.get('envios') or []) if etiquetas._RE_NUM.match(str(x))][:MAX_ENVIOS_ETIQUETA]
+        provavel = c.get('contas') if isinstance(c.get('contas'), dict) else {}      # conta lida na etiqueta: tenta ela primeiro
         if not lista:
             raise envios.ArquivoInvalido('Nenhum nº de envio do Mercado Livre.')
         tokens, avisos = {}, []
@@ -238,7 +239,7 @@ def api_etiquetas_ml():
         if not tokens:
             raise fontes.FonteIndisponivel(avisos[0] if avisos else 'Sem acesso ao Mercado Livre.')
         with ThreadPoolExecutor(max_workers=min(6, len(lista))) as ex:
-            info = list(ex.map(lambda e: etiquetas.info_envio_ml(e, tokens), lista))
+            info = list(ex.map(lambda e: etiquetas.info_envio_ml(e, tokens, str(provavel.get(e) or '')), lista))
         return jsonify(ok=True, somente_leitura=True, info=info, avisos=avisos)
     except Exception as exc:
         return _erro_etiquetas(exc)

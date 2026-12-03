@@ -52,6 +52,7 @@ async function buscar(){
   try {
     UPS = null; UPF.clear(); UPS_FILTRO = 'todos'; $('vUpsRes').textContent = '';
     RAW = []; SEL.clear(); OVR = {}; INFO = {}; PEND = new Set(); RES = {}; IMPOSTOS = {}; VERSAO++;
+    DIV = new Map(); DIV_SEL = new Set(); DIV_SO = false; $('vDivCaixa').hidden = true; $('vPainelAviso').hidden = true;
     const andamento = {}; for (const c of contas) andamento[c] = {off: 0, total: 0};
     const mostra = () => progresso(contas.map(c => c + ': ' + (andamento[c].total ? Math.min(andamento[c].off, andamento[c].total) + ' de ' + andamento[c].total + ' pedidos' : 'lendo…')).join(' · ') + (enviar ? ' (só os que faltam enviar)' : ''),
       5 + 55 * contas.reduce((t, c) => t + (andamento[c].total ? Math.min(1, andamento[c].off / andamento[c].total) : 0), 0) / contas.length);
@@ -89,7 +90,7 @@ async function buscar(){
     aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
     if (!LINHAS.some(r => r.grupo !== 'full' && r.grupo === 'a_enviar')) sub = 'todos';
     ETQ = {}; ETQ_VISTOS = new Set(); ETQ_ERRO = '';
-    $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas();
+    $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas(); iniciarDivididas();
     if (falhas.length && !$('vImposto').value) mensagem('Não consegui ler o imposto da planilha (' + falhas.join(' · ') + '). As vendas dessa conta ficam "Sem dados" até você digitar o imposto no campo.', 'erro');
     $('vResultado').scrollIntoView({behavior: 'smooth'});
   } catch (err) { progresso(null); mensagem(err.message, 'erro'); }
@@ -138,7 +139,7 @@ const soUps = r => !!r.pedido_upseller;      // linha trazida só porque está n
 const expiraEm = r => { const h = $('vExpira').value; if (h === '' || !r.limite_dt) return true; const t = Date.parse(r.limite_dt); return Number.isNaN(t) || t <= Date.now() + Number(h) * 3600000; };
 function visiveis(){
   const q = busca.trim().toLowerCase();      // os botões do UpSeller NÃO mexem nesta lista: eles só filtram a tabela da caixa "Conferir com o UpSeller"
-  return LINHAS.filter(r => daAba(r) && noSub(r) && (!CLASSES.size || CLASSES.has(r.classe)) && (!UPS || !UPF.size || (UPF.has('no') && naUps(r)) || (UPF.has('fora') && !naUps(r))) && expiraEm(r)
+  return LINHAS.filter(r => daAba(r) && noSub(r) && (!DIV_SO || dividida(r)) && (!CLASSES.size || CLASSES.has(r.classe)) && (!UPS || !UPF.size || (UPF.has('no') && naUps(r)) || (UPF.has('fora') && !naUps(r))) && expiraEm(r)
     && (!q || [r.pedido, r.pack_id, r.envio_id, r.pedido_upseller, r.sku, r.titulo, r.mlb].join(' ').toLowerCase().includes(q))).sort(ordem);
 }
 
@@ -340,6 +341,7 @@ function desenhar(){
   }
   const negs = LINHAS.filter(r => r.classe === 'prejuizo' || r.classe === 'abaixo').length; $('vBaixarNeg').disabled = !negs; $('vBaixarNeg').textContent = 'Baixar Excel dos prejuízos e abaixo da margem (' + negs + ')';
   resumoManual();
+  desenharDivididas();
   buscarPrecos();
 }
 function cabecalho(){
@@ -573,7 +575,7 @@ function linha(r){
     el('td', {}, celulaEtiqueta(r)),
     el('td', {class: 'n ' + (r.perda_tipo === 'prejuizo' ? 'neg' : '')}, r.perda ? el('span', {}, brl(r.perda), el('div', {class:'mlbs'}, r.perda_tipo === 'prejuizo' ? 'prejuízo' : 'deixou de ganhar')) : '—'),
     el('td', {}, r.conta), el('td', {}, el('span', {class:'pedido-n'}, r.pedido, botaoCopiar(r.pedido)), el('div', {class:'mlbs'}, r.data), soUps(r) ? el('div', {}, el('span', {class:'tag v-abaixo', title:'Este pedido está no UpSeller e a busca não o tinha trazido; foi buscado no Mercado Livre pelo número'}, 'só no UpSeller')) : ''),
-    el('td', {}, r.envio_id ? el('span', {class:'pedido-n', title:'Número do envio'}, r.envio_id, botaoCopiar(r.envio_id)) : '—', r.pack_id && r.pack_id !== r.pedido ? el('div', {class:'mlbs', title:'Número da venda no Mercado Livre (carrinho)'}, 'venda ML ' + r.pack_id, botaoCopiar(r.pack_id)) : ''), el('td', {}, campoSku(r)),
+    el('td', {}, r.envio_id ? el('span', {class:'pedido-n', title:'Número do envio'}, r.envio_id, botaoCopiar(r.envio_id)) : '—', dividida(r) ? el('div', {}, el('span', {class:'tag pacote', title:'O Mercado Livre dividiu esta venda em ' + r.pacotes + ' envios (uma etiqueta para cada). Veja a caixa "Vendas que o Mercado Livre dividiu em pacotes" acima.'}, 'Pacote ' + r.pacote_num + ' de ' + r.pacotes)) : '', r.pack_id && r.pack_id !== r.pedido ? el('div', {class:'mlbs', title:'Número da venda no Mercado Livre (carrinho)'}, 'venda ML ' + r.pack_id, botaoCopiar(r.pack_id)) : ''), el('td', {}, campoSku(r)),
     el('td', {}, el('span', {class:'tag e-' + r.grupo, title: r.status_envio ? r.status_envio + (r.substatus ? ' / ' + r.substatus : '') : ''}, r.status_rotulo || '—')),
     el('td', {}, r.mlb),
     el('td', {}, r.titulo.slice(0, 70), r.obs ? el('div', {class:'mlbs'}, r.obs) : ''),
@@ -818,4 +820,158 @@ $('vManualBaixar').onclick = async () => {
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (e) { mensagem('Não consegui gerar o resumo: ' + e.message, 'erro'); }
   b.disabled = !MANUAL.length;
+};
+
+// ---------- vendas que o Mercado Livre dividiu em mais de um pacote (envio) ----------
+// Aviso ao comprador (mensagem pós-venda, uma vez por venda: a conversa do ML é o registro) e etiqueta 10 x 15 "Pacote X de N" para cada caixa.
+let DIV = new Map(), DIV_SEL = new Set(), DIV_SO = false, DIV_ENVIANDO = false;
+const DIV_CFG = $('vDivCfg').dataset, DIV_AUTO = DIV_CFG.auto === '1', DIV_LOTE = 10;
+const dividida = r => Number(r.pacotes) > 1 && (r.conta === 'ML19' || r.conta === 'ML44') && !!r.pack_id;
+const textoAviso = n => DIV_CFG.modelo.replace(/\{n\}/g, n);
+const DIV_ROT = {enviado: ['Já avisado', 'v-dentro'], pode: ['Ainda não avisado', 'v-abaixo'], bloqueado: ['ML não deixa enviar agora', 'v-prejuizo'], erro: ['Não conferido', 'v-sem_dados'], lendo: ['conferindo…', 'v-sem_dados']};
+
+function montarDivididas(){
+  const novo = new Map();
+  for (const r of LINHAS) if (dividida(r)) {
+    const k = r.conta + '|' + r.pack_id, antigo = DIV.get(k);
+    const d = novo.get(k) || {k, conta: r.conta, pack: r.pack_id, n: Number(r.pacotes), envios: String(r.envios_venda || '').split(',').filter(Boolean), itens: {}, estado: antigo ? antigo.estado : 'lendo', msg: antigo ? antigo.msg : ''};
+    d.n = Math.max(d.n, Number(r.pacotes));
+    const e = r.envio_id || ('pacote ' + r.pacote_num);
+    (d.itens[e] = d.itens[e] || []).push({sku: r.sku || SEM_SKU, qtd: Number(r.quantidade) || 0, titulo: r.titulo || ''});
+    novo.set(k, d);
+  }
+  DIV = novo;
+}
+function desenharDivididas(){
+  montarDivididas();
+  const cx = $('vDivCaixa'); cx.hidden = !DIV.size; if (!DIV.size) return;
+  const lista = [...DIV.values()];
+  $('vDivLista').replaceChildren(...lista.map(d => {
+    const cb = el('input', {type: 'checkbox', checked: DIV_SEL.has(d.k)}); cb.onchange = () => { if (cb.checked) DIV_SEL.add(d.k); else DIV_SEL.delete(d.k); desenharDivididas(); };
+    const [rot, cls] = DIV_ROT[d.estado] || DIV_ROT.erro;
+    const prods = Object.entries(d.itens).map(([e, its]) => el('div', {class: 'mlbs'}, (d.envios.indexOf(e) >= 0 ? 'Pacote ' + (d.envios.indexOf(e) + 1) : e) + ': ' + its.map(i => i.sku + ' x' + i.qtd).join(', ')));
+    return el('tr', {}, el('td', {class: 'chk'}, cb), el('td', {}, d.conta), el('td', {}, el('span', {class: 'pedido-n'}, d.pack, botaoCopiar(d.pack))), el('td', {}, el('span', {class: 'tag pacote'}, d.n + ' pacotes')),
+      el('td', {}, ...d.envios.map((e, i) => el('div', {class: 'mlbs'}, (i + 1) + ': ' + e))), el('td', {}, ...prods),
+      el('td', {}, el('span', {class: 'tag ' + cls, title: d.msg}, rot), d.msg && d.estado !== 'pode' ? el('div', {class: 'mlbs'}, d.msg) : ''));
+  }));
+  const marcadas = lista.filter(d => DIV_SEL.has(d.k)), podem = marcadas.filter(d => d.estado === 'pode');
+  $('vDivTodos').checked = lista.every(d => DIV_SEL.has(d.k));
+  $('vDivTexto').textContent = textoAviso(lista[0].n);
+  $('vDivAvisar').disabled = DIV_ENVIANDO || !podem.length || !$('vDivEntendi').checked;
+  $('vDivAvisar').textContent = 'Enviar aviso às marcadas (' + podem.length + ')';
+  $('vDivEtq').disabled = !marcadas.length; $('vDivEtq').textContent = 'Etiquetas 10×15 de aviso (' + marcadas.reduce((t, d) => t + d.n, 0) + ')';
+  $('vDivFiltrar').textContent = DIV_SO ? 'Mostrar todas as vendas na lista' : 'Mostrar só estas vendas na lista';
+  $('vDivAuto').textContent = DIV_AUTO ? 'Envio automático LIGADO: ao terminar a busca, o aviso vai sozinho para as vendas ainda não avisadas.' : 'Envio automático desligado: confira a mensagem, marque "Entendo" e clique em "Enviar aviso". (Para ligar o automático: variável EXP_AVISO_PACOTES_AUTO=1 no Render.)';
+}
+function divMsg(t, tipo){ const m = $('vDivRes'); m.textContent = t || ''; m.hidden = !t; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
+async function lerEstadosDivididas(){
+  const versao = VERSAO, lista = [...DIV.values()];
+  for (let i = 0; i < lista.length; i += DIV_LOTE) {
+    const lote = lista.slice(i, i + DIV_LOTE);
+    try {
+      const d = await comTentativas(() => json('/api/vendas/divididas-estado', {vendas: lote.map(x => ({conta: x.conta, pack: x.pack}))}));
+      if (versao !== VERSAO) return;
+      for (const e of d.estados) { const x = DIV.get(e.conta + '|' + e.pack); if (x) { x.estado = e.estado; x.msg = e.mensagem; } }
+    } catch (e) { if (versao !== VERSAO) return; for (const x of lote) { x.estado = 'erro'; x.msg = e.message; } }
+    desenharDivididas();
+  }
+}
+async function avisarDivididas(lista, automatico){
+  if (DIV_ENVIANDO || !lista.length) return;
+  DIV_ENVIANDO = true; desenharDivididas();
+  const versao = VERSAO, res = [];
+  divMsg('Enviando o aviso para ' + lista.length + ' venda(s)…', 'ok');
+  try {
+    for (let i = 0; i < lista.length; i += DIV_LOTE) {
+      const lote = lista.slice(i, i + DIV_LOTE);
+      const d = await json('/api/vendas/divididas-avisar', {confirmacao: DIV_CFG.confirmacao, automatico, vendas: lote.map(x => ({conta: x.conta, pack: x.pack}))});   // sem tentar de novo sozinho
+      if (versao !== VERSAO) return;
+      for (const r of d.resultados) {
+        res.push(r); const x = DIV.get(r.conta + '|' + r.pack); if (!x) continue;
+        if (r.status === 'OK' || /já tinha sido enviado/.test(r.mensagem)) { x.estado = 'enviado'; x.msg = r.mensagem; }
+        else if (r.status === 'NAO_CONFIRMADO') { x.estado = 'erro'; x.msg = r.mensagem; }
+        else { x.msg = r.mensagem; if (r.status === 'ERRO') x.estado = 'erro'; }
+      }
+      desenharDivididas();
+    }
+    const ok = res.filter(r => r.status === 'OK').length, outros = res.filter(r => r.status !== 'OK');
+    divMsg((automatico ? 'Envio automático: ' : '') + ok + ' aviso(s) enviado(s) e conferido(s).' + (outros.length ? ' ' + outros.map(r => r.pack + ': ' + r.mensagem).join(' · ') : ''), outros.some(r => r.status !== 'PULADO') ? 'erro' : 'ok');
+  } catch (e) { divMsg('Parei o envio: ' + e.message + ' Busque de novo para ver quais já foram avisadas antes de tentar outra vez.', 'erro'); }
+  DIV_ENVIANDO = false; $('vDivEntendi').checked = false; desenharDivididas();
+}
+async function iniciarDivididas(){
+  montarDivididas();
+  DIV_SEL = new Set(DIV.keys());
+  desenharDivididas(); if (!DIV.size) return;
+  await lerEstadosDivididas();
+  desenharDivididas();
+  if (DIV_AUTO) await avisarDivididas([...DIV.values()].filter(d => d.estado === 'pode'), true);
+}
+$('vDivTodos').onchange = e => { for (const k of DIV.keys()) { if (e.target.checked) DIV_SEL.add(k); else DIV_SEL.delete(k); } desenharDivididas(); };
+$('vDivEntendi').onchange = desenharDivididas;
+$('vDivAvisar').onclick = () => { if ($('vDivEntendi').checked) avisarDivididas([...DIV.values()].filter(d => DIV_SEL.has(d.k) && d.estado === 'pode'), false); };
+$('vDivFiltrar').onclick = () => { DIV_SO = !DIV_SO; desenhar(); };
+
+// etiqueta de aviso 10 x 15 cm (mesmo tamanho da etiqueta do ML): desenhada no navegador e enviada à Zebra como imagem (zplDoCanvas)
+function quebraLinhas(x, texto, larg){
+  const linhas = []; let atual = '';
+  for (const p of String(texto).split(/\s+/).filter(Boolean)) {
+    const t = atual ? atual + ' ' + p : p;
+    if (x.measureText(t).width <= larg || !atual) atual = t; else { linhas.push(atual); atual = p; }
+  }
+  if (atual) linhas.push(atual);
+  return linhas;
+}
+function canvasAviso(d, i, dpi){
+  const mm = dpi / 25.4, W = Math.round(100 * mm), H = Math.round(150 * mm), m = Math.round(5 * mm), uso = W - 2 * m;
+  const c = el('canvas', {width: W, height: H, class: 'etq-aviso'}), x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.fillStyle = '#000'; x.textBaseline = 'top'; x.textAlign = 'left';
+  let y = m;
+  const fonte = (h, peso) => { x.font = (peso || 'bold') + ' ' + Math.round(h) + 'px Arial, Helvetica, sans-serif'; };
+  const bloco = (texto, h, peso, centro) => { fonte(h, peso); for (const l of quebraLinhas(x, texto, uso)) { x.textAlign = centro ? 'center' : 'left'; x.fillText(l, centro ? W / 2 : m, y, uso); y += h * 1.18; } x.textAlign = 'left'; };
+  const faixa = Math.round(12 * mm);                                     // faixa preta com "ATENÇÃO"
+  x.fillRect(0, 0, W, faixa + m); x.fillStyle = '#fff'; fonte(faixa * 0.8); x.textAlign = 'center'; x.fillText('ATENÇÃO', W / 2, m * 0.6, uso); x.fillStyle = '#000';
+  y = faixa + m * 1.8;
+  { const t = 'PACOTE ' + (i + 1) + ' DE ' + d.n; let h = 16 * mm; fonte(h); while (x.measureText(t).width > uso && h > 8 * mm) { h *= 0.95; fonte(h); } bloco(t, h, 'bold', true); }   // uma linha, o maior possível
+  y += 2 * mm;
+  bloco('Esta compra foi dividida pelo Mercado Livre em ' + d.n + ' pacotes.', 6 * mm, 'bold', true);
+  y += 3 * mm; x.fillRect(m, y, uso, Math.max(2, Math.round(0.5 * mm))); y += 4 * mm;
+  bloco('Os pacotes podem chegar em dias diferentes. Aguarde a chegada de TODOS.', 5.2 * mm, 'normal');
+  y += 2 * mm;
+  bloco('Se algo estiver errado, envie pelo Mercado Livre fotos de TODOS os pacotes mostrando o problema.', 5.2 * mm, 'normal');
+  y += 3 * mm; x.fillRect(m, y, uso, Math.max(2, Math.round(0.5 * mm))); y += 4 * mm;
+  const envio = d.envios[i] || '';
+  bloco('Venda ML: ' + d.pack, 4.2 * mm, 'bold');
+  if (envio) bloco('Envio: ' + envio, 4.2 * mm, 'bold');
+  const its = d.itens[envio];
+  if (its && its.length) {
+    y += 1.5 * mm; bloco('Neste pacote:', 4 * mm, 'bold');
+    const fim = H - m;
+    for (const it of its) { if (y + 4 * mm * 1.18 > fim) { bloco('…', 4 * mm, 'normal'); break; } bloco(it.sku + '  x' + it.qtd, 4 * mm, 'normal'); }
+  }
+  return c;
+}
+let AVISO_TELAS = [];
+function desenharAvisos(){
+  const dpi = Number($('vAvisoDpi').value), lista = [...DIV.values()].filter(d => DIV_SEL.has(d.k));
+  AVISO_TELAS = [];
+  for (const d of lista) for (let i = 0; i < d.n; i++) AVISO_TELAS.push(canvasAviso(d, i, dpi));
+  $('vAvisoRes').textContent = AVISO_TELAS.length + ' etiqueta(s) de 10 × 15 cm para ' + lista.length + ' venda(s).';
+  $('vAvisoPrev').replaceChildren(...AVISO_TELAS);
+}
+$('vDivEtq').onclick = () => { $('vPainelAviso').hidden = false; desenharAvisos(); $('vPainelAviso').scrollIntoView({behavior: 'smooth', block: 'center'}); };
+$('vAvisoDpi').onchange = desenharAvisos;
+$('vAvisoX').onclick = $('vAvisoFechar').onclick = () => { $('vPainelAviso').hidden = true; };
+$('vAvisoBaixar').onclick = () => {
+  const a = el('a', {href: URL.createObjectURL(new Blob([AVISO_TELAS.map(zplDoCanvas).join('')], {type: 'text/plain'})), download: 'aviso-pacotes-10x15-' + dataIso(new Date()) + '.zpl'});
+  document.body.append(a); a.click(); a.remove();
+};
+$('vAvisoCopiar').onclick = async () => { try { await navigator.clipboard.writeText(AVISO_TELAS.map(zplDoCanvas).join('')); mensagem('Código ZPL das etiquetas de aviso copiado.', 'ok'); } catch (e) { mensagem('Não consegui copiar. Use “Baixar arquivo .zpl”.', 'erro'); } };
+$('vAvisoImprimir').onclick = () => {
+  let imp = $('vAvisoImp'); if (!imp) { imp = el('div', {id: 'vAvisoImp'}); document.body.append(imp); }
+  imp.replaceChildren(...AVISO_TELAS.map(c => el('img', {src: c.toDataURL('image/png'), alt: 'Etiqueta de aviso'})));
+  document.body.classList.add('imprimindo-aviso');
+  const fim = () => { document.body.classList.remove('imprimindo-aviso'); window.removeEventListener('afterprint', fim); };
+  window.addEventListener('afterprint', fim);
+  setTimeout(() => window.print(), 50);
 };

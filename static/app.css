@@ -197,3 +197,18 @@ td input[type=text]{min-width:190px;padding:4px 8px}
 #pCaixa input[type=text],#pCaixa input[type=date],#rCaixa input[type=text]{font:inherit;padding:8px 10px;border:1px solid var(--linha);border-radius:8px;background:var(--cartao);color:var(--texto);width:100%;color-scheme:light dark}
 #pConfirma,#rConfirma{width:auto!important;max-width:220px}
 .reativar-bloco{margin-top:12px}
+
+/* vendas divididas em pacotes pelo ML */
+.div-caixa{border:2px solid var(--verm)}.div-caixa h2{color:var(--verm)}
+.div-texto{white-space:pre-wrap;background:var(--cinza-fundo);padding:8px 10px;border-radius:8px}
+.tag.pacote{background:var(--verm-fundo);color:var(--verm)}
+.etq-aviso{width:200px;height:300px;border:1px solid var(--linha);background:#fff;border-radius:4px}
+#vAvisoImp{display:none}
+@media print{
+  @page{size:100mm 150mm;margin:0}
+  body.imprimindo-aviso>*:not(#vAvisoImp){display:none!important}
+  body.imprimindo-aviso{background:#fff;margin:0}
+  body.imprimindo-aviso #vAvisoImp{display:block}
+  #vAvisoImp img{display:block;width:100mm;height:150mm;break-after:page;page-break-after:always}
+  #vAvisoImp img:last-child{break-after:auto;page-break-after:auto}
+}

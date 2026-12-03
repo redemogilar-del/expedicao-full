@@ -29,6 +29,25 @@
 
 <section id="vResultado" hidden>
   <p class="suave pequeno" id="vResumoEnvio" hidden></p>
+  <section class="cartao div-caixa" id="vDivCaixa" hidden>
+    <h2>Vendas que o Mercado Livre dividiu em pacotes</h2>
+    <p class="suave pequeno">O Mercado Livre separou estas vendas em mais de um envio (uma etiqueta para cada pacote). O comprador recebe um pacote, acha que veio pela metade e abre reclamação. Aqui você avisa o comprador por mensagem e imprime uma etiqueta 10×15 "Pacote 1 de 2" para colar em cada caixa. A própria conversa do Mercado Livre guarda o aviso: venda já avisada nunca recebe a mensagem de novo.</p>
+    <div class="tabela-caixa mini"><table><thead><tr><th class="chk"><input type="checkbox" id="vDivTodos" title="Marcar/desmarcar todas"></th><th>Conta</th><th>Venda ML</th><th>Pacotes</th><th>Envios (etiquetas do ML)</th><th>Produtos nesta lista</th><th>Aviso ao comprador</th></tr></thead><tbody id="vDivLista"></tbody></table></div>
+    <details><summary>Ver a mensagem que o comprador recebe</summary><p class="pequeno div-texto" id="vDivTexto"></p></details>
+    <p class="suave pequeno" id="vDivAuto"></p>
+    <label class="inline-campo"><input type="checkbox" id="vDivEntendi"> Entendo que isso manda uma mensagem de verdade ao comprador no Mercado Livre (não dá para apagar)</label>
+    <p id="vDivRes" class="aviso" hidden role="status"></p>
+    <div class="acoes"><button class="primario" id="vDivAvisar" disabled>Enviar aviso às marcadas</button><button class="secundario" id="vDivEtq" disabled>Etiquetas 10×15 de aviso (marcadas)</button><button class="secundario" id="vDivFiltrar" type="button">Mostrar só estas vendas na lista</button></div>
+  </section>
+  <div id="vDivCfg" hidden data-auto="{{ '1' if aviso_auto else '' }}" data-confirmacao="{{ aviso_confirmacao }}" data-modelo="{{ aviso_modelo }}"></div>
+  <div id="vPainelAviso" class="cartao painel-preco" hidden>
+    <div class="painel-topo"><h2>Etiqueta de aviso 10 × 15 cm (mesmo tamanho da etiqueta do Mercado Livre)</h2><span class="painel-botoes"><button class="secundario" id="vAvisoX" type="button" title="Fechar" aria-label="Fechar">✕</button></span></div>
+    <p class="suave pequeno">Uma etiqueta para cada pacote da venda ("Pacote 1 de 2", "Pacote 2 de 2"). Cole em cada caixa, ao lado da etiqueta do Mercado Livre. Na Zebra: baixe o .zpl. Em outra impressora: "Imprimir" abre a impressão do navegador já no tamanho 10 × 15.</p>
+    <label class="inline-campo">Resolução da Zebra: <select id="vAvisoDpi"><option value="203">203 dpi (padrão)</option><option value="300">300 dpi</option></select></label>
+    <p class="pequeno" id="vAvisoRes"></p>
+    <div class="etq-lista" id="vAvisoPrev"></div>
+    <div class="acoes"><button class="primario" id="vAvisoBaixar">Baixar arquivo .zpl (Zebra)</button><button class="secundario" id="vAvisoImprimir">Imprimir (navegador)</button><button class="secundario" id="vAvisoCopiar">Copiar código ZPL</button><button class="secundario" id="vAvisoFechar">Fechar</button></div>
+  </div>
   <details class="cartao" id="vUpsCaixa">
     <summary>Conferir com o UpSeller (ver quais pedidos vieram a mais)</summary>
     <p class="suave pequeno">Cole aqui os números dos pedidos que o UpSeller mostra (“Nº de Pedido da Plataforma”), um por linha ou separados por espaço ou vírgula. A tela marca os pedidos daqui que não estão na lista do UpSeller e diz quais do UpSeller não vieram aqui. Use o botão ⧉ ao lado do número do pedido para copiar e procurar no UpSeller.</p>

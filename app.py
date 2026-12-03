@@ -245,6 +245,26 @@ def api_etiquetas_ml():
         return _erro_etiquetas(exc)
 
 
+@app.post('/api/etiquetas/conferencia')
+def api_etiquetas_conferencia():
+    """Segundo PDF: 2 etiquetas por venda (dentro e fora da embalagem), mesma ordem e numeração, só SKU e quantidade."""
+    try:
+        dados = _pdf_etiquetas()
+        try:
+            extras = json.loads(request.form.get('extras') or '{}')
+        except ValueError:
+            extras = {}
+        if not isinstance(extras, dict):
+            extras = {}
+        etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), extras, (request.form.get('hora') or '').strip())
+        pdf = etiquetas.gerar_conferencia(etqs)
+        nome = 'etiquetas_conferencia_%s.pdf' % datetime.now(FUSO).strftime('%Y-%m-%d_%H%M')
+        log.info('ETIQUETAS de conferência geradas: %d vendas', len(etqs))
+        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
+    except Exception as exc:
+        return _erro_etiquetas(exc)
+
+
 @app.post('/api/etiquetas/gerar')
 def api_etiquetas_gerar():
     """Devolve o PDF novo (10x15): metade etiqueta original, metade SKU grande; em ordem de SKU. Nada é gravado."""

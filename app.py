@@ -17,6 +17,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 from werkzeug.security import check_password_hash
 
 import envios
+import etiquetas
 import conhecimento
 import divididas
 import fontes
@@ -34,7 +35,7 @@ FUSO = ZoneInfo('America/Sao_Paulo')
 app = Flask(__name__)
 app.config.update(
     SECRET_KEY=os.environ.get('EXP_SECRET_KEY') or None,
-    MAX_CONTENT_LENGTH=12 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=40 * 1024 * 1024,        # o PDF de etiquetas do UpSeller pode ser grande
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=bool(os.environ.get('RENDER')),
@@ -44,7 +45,7 @@ app.config.update(
 USUARIO = os.environ.get('EXP_LOGIN_USER', '')
 SENHA_HASH = os.environ.get('EXP_LOGIN_PASSWORD_HASH', '')
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True)]
+ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True)]
 
 
 def _configurado():
@@ -138,6 +139,11 @@ def perguntas_pagina():
     return render_template('perguntas.html', abas=ABAS, ativa='perguntas', confirmacao=perguntas.CONFIRMACAO, max_texto=perguntas.MAX_TEXTO, ia_ligada=bool(sugestao.chave_ia()), conhecimento_ligado=conhecimento.configurado())
 
 
+@app.get('/etiquetas')
+def etiquetas_pagina():
+    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas', max_paginas=etiquetas.MAX_PAGINAS)
+
+
 @app.get('/vendas')
 def vendas_pagina():
     return render_template('vendas.html', abas=ABAS, ativa='vendas', padrao=vendas.PADRAO, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'),
@@ -184,6 +190,79 @@ def _erro_fonte(exc):
     if isinstance(exc, fontes.FonteIndisponivel):
         return jsonify(ok=False, error=str(exc)), 503
     return _erro(exc)
+
+
+def _pdf_etiquetas():
+    f = request.files.get('arquivo')
+    if not f or not f.filename:
+        raise envios.ArquivoInvalido('Escolha o PDF de etiquetas baixado do UpSeller.')
+    dados = f.read()
+    if not dados:
+        raise envios.ArquivoInvalido('O arquivo está vazio.')
+    return dados
+
+
+def _erro_etiquetas(exc):
+    if isinstance(exc, etiquetas.PdfInvalido):
+        return jsonify(ok=False, error=str(exc)), 400
+    return _erro_fonte(exc)
+
+
+@app.post('/api/etiquetas/ler')
+def api_etiquetas_ler():
+    """Lê o PDF do UpSeller: uma etiqueta por página, com SKUs e quantidades do rodapé. Nada é gravado."""
+    try:
+        etqs = etiquetas.ler(_pdf_etiquetas())
+        return jsonify(ok=True, etiquetas=etqs, resumo=etiquetas.resumo(etqs))
+    except Exception as exc:
+        return _erro_etiquetas(exc)
+
+
+MAX_ENVIOS_ETIQUETA = 20
+
+
+@app.post('/api/etiquetas/ml')
+def api_etiquetas_ml():
+    """Para cada nº de envio do Mercado Livre: de qual conta é, o nº da venda e o prazo de despacho. SOMENTE LEITURA."""
+    try:
+        c = request.get_json(silent=True) or {}
+        lista = [str(x) for x in (c.get('envios') or []) if etiquetas._RE_NUM.match(str(x))][:MAX_ENVIOS_ETIQUETA]
+        if not lista:
+            raise envios.ArquivoInvalido('Nenhum nº de envio do Mercado Livre.')
+        tokens, avisos = {}, []
+        for conta in fontes.CONTAS:
+            try:
+                tokens[conta] = fontes.token(conta)
+            except Exception as exc:
+                avisos.append(str(exc))
+        if not tokens:
+            raise fontes.FonteIndisponivel(avisos[0] if avisos else 'Sem acesso ao Mercado Livre.')
+        with ThreadPoolExecutor(max_workers=min(6, len(lista))) as ex:
+            info = list(ex.map(lambda e: etiquetas.info_envio_ml(e, tokens), lista))
+        return jsonify(ok=True, somente_leitura=True, info=info, avisos=avisos)
+    except Exception as exc:
+        return _erro_etiquetas(exc)
+
+
+@app.post('/api/etiquetas/gerar')
+def api_etiquetas_gerar():
+    """Devolve o PDF novo (10x15): metade etiqueta original, metade SKU grande; em ordem de SKU. Nada é gravado."""
+    try:
+        dados = _pdf_etiquetas()
+        try:
+            extras = json.loads(request.form.get('extras') or '{}')
+        except ValueError:
+            extras = {}
+        if not isinstance(extras, dict):
+            extras = {}
+        hora = (request.form.get('hora') or '').strip()
+        etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), extras, hora)
+        pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1')
+        nome = 'etiquetas_separacao_%s.pdf' % datetime.now(FUSO).strftime('%Y-%m-%d_%H%M')
+        log.info('ETIQUETAS geradas: %d', len(etqs))
+        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
+    except Exception as exc:
+        return _erro_etiquetas(exc)
 
 
 @app.post('/api/envios/ler')

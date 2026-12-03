@@ -212,3 +212,8 @@ td input[type=text]{min-width:190px;padding:4px 8px}
   #vAvisoImp img{display:block;width:100mm;height:150mm;break-after:page;page-break-after:always}
   #vAvisoImp img:last-child{break-after:auto;page-break-after:auto}
 }
+
+/* Etiquetas UpSeller */
+.progresso #eBarra{height:100%;background:var(--destaque,#ffc933);opacity:.35;transition:width .3s}
+#eTabela tr.grupo-linha td{background:var(--cinza-fundo,#eef1f5);padding-top:6px;padding-bottom:6px}
+#eTabela td{vertical-align:top}

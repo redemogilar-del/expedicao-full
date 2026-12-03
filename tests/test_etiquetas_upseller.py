@@ -1,0 +1,169 @@
+import io
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+import pymupdf as fitz
+
+import test_skus          # define as variáveis EXP_* de teste
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+import app as app_mod
+import etiquetas
+import fontes
+
+MM = 72 / 25.4
+
+
+def pdf_upseller(casos):
+    """PDF parecido com o do UpSeller (etiqueta personalizada 10x15): cabeçalho UP… + data, etiqueta e o rodapé de SKUs.
+    casos: lista de (plataforma, itens), itens = [(linha1, linha2, qtd)] ou None (etiqueta sem rodapé)."""
+    doc = fitz.open()
+    for n, (plat, itens) in enumerate(casos):
+        pg = doc.new_page(width=100 * MM, height=150 * MM)
+        pg.insert_text((10, 10), 'UP51AX0689%02d 03/12/2026 12:22:58' % n, fontsize=6)
+        pg.insert_text((265, 10), '1/1', fontsize=6)
+        pg.draw_rect(fitz.Rect(10, 16, 274, 360), width=0.8)
+        if plat == 'ML':
+            pg.insert_text((40, 30), 'MOGICOR DISTRIBUIDORA LTD #1259113738', fontsize=6)
+            pg.insert_text((40, 52), 'Envio: 486484020%02d' % n, fontsize=6)
+            pg.insert_text((170, 75), 'Despachar: sabado 28/nov', fontsize=6)
+        elif plat == 'SHOPEE':
+            pg.insert_text((20, 40), 'Shopee Xpress BR262429788341L', fontsize=8)
+            pg.insert_text((20, 60), 'Pedido: 261203VYB7PQ3G', fontsize=8)
+        else:
+            pg.insert_text((20, 40), 'J&T EXPRESS TikTok', fontsize=10)
+        if itens:
+            y = 372
+            pg.insert_text((10, y), 'SKU: %d; Total Items: %d; #UP51AX0689%02d; Deadline:28/11/2026' % (len(itens), sum(i[2] for i in itens), n), fontsize=6.5)
+            for k, (a, b, q) in enumerate(itens, 1):
+                y += 8
+                pg.insert_text((10, y), '%d. %s' % (k, a), fontsize=6)
+                pg.insert_text((250, y), '*%d' % q, fontsize=6)
+                if b:
+                    y += 8
+                    pg.insert_text((10, y), b, fontsize=6)
+    return doc.tobytes()
+
+
+CASOS = [
+    ('ML', [('VP4O_15m2 (Mantatec Vp50) / Tecido Estruturante Mantatec Vp50', 'Para Impermeabilizacao De 1,5 M X 10 M', 1)]),
+    ('ML', [('DREN0_1OO_25 / Dreno 2. geral', '', 2), ('VP4O_40m2 / Bidim Vp50', '', 1), ('@CR_10 (Branco) / Acrilico 10L', '', 3)]),
+    ('SHOPEE', [('ACR_05 / Acrilico 5L', '', 1)]),
+    ('TIKTOK', None),
+    ('ML', [('BAR_01 / Barra', '', 6)]),
+]
+
+
+class TestLeitura(unittest.TestCase):
+    def setUp(self):
+        self.pdf = pdf_upseller(CASOS)
+        self.etqs = etiquetas.ler(self.pdf)
+
+    def test_rodape_variacao_e_quantidade_fora_de_ordem(self):
+        e = next(x for x in self.etqs if x['pagina'] == 0)
+        self.assertEqual(e['itens'], [{'sku_original': 'VP4O_15m2', 'sku': 'VP4O_15m2', 'variacao': 'Mantatec Vp50',
+                                       'descricao': 'Tecido Estruturante Mantatec Vp50 Para Impermeabilizacao De 1,5 M X 10 M', 'qtd': 1}])
+        self.assertEqual((e['plataforma'], e['envio'], e['despachar'], e['upseller']), ('ML', '48648402000', 'sabado 28/nov', 'UP51AX068900'))
+
+    def test_varios_produtos_e_numero_dentro_do_titulo(self):
+        e = next(x for x in self.etqs if x['pagina'] == 1)
+        self.assertEqual([(i['sku'], i['qtd']) for i in e['itens']], [('DREN0_1OO_25', 2), ('VP4O_40m2', 1), ('ACR_10', 3)])
+        self.assertEqual(e['grupo'], 'ACR')       # a família vem do SKU que fica primeiro na ordem alfabética
+
+    def test_ordem_alfabetica_e_sem_sku_no_fim(self):
+        self.assertEqual([e['pagina'] for e in self.etqs], [1, 2, 4, 0, 3])
+        self.assertEqual([e['seq'] for e in self.etqs], [1, 2, 3, 4, 5])
+        self.assertEqual(self.etqs[-1]['plataforma'], 'TIKTOK')
+        self.assertFalse(self.etqs[-1]['itens'])
+        shopee = next(x for x in self.etqs if x['plataforma'] == 'SHOPEE')
+        self.assertEqual((shopee['conta'], shopee['pedido']), ('Shopee', '261203VYB7PQ3G'))
+
+    def test_sku_legivel(self):
+        self.assertEqual(etiquetas.sku_legivel('SUPƐR_PR0_M@RF'), 'SUPER_PR0_MARF')
+        self.assertEqual(etiquetas.sku_legivel('Cadеira'), 'Cadeira')         # "е" cirílico
+        self.assertEqual(etiquetas.grupo_do_sku('VP4O_40m2'), 'VP')
+
+    def test_gerar_pdf_10x15(self):
+        saida = etiquetas.gerar(self.pdf, self.etqs)
+        doc = fitz.open(stream=saida, filetype='pdf')
+        self.assertEqual(doc.page_count, 5)
+        self.assertAlmostEqual(doc[0].rect.width, 100 * MM, places=0)
+        self.assertAlmostEqual(doc[0].rect.height, 150 * MM, places=0)
+        texto = doc[0].get_text()
+        self.assertIn('ACR_10', texto)
+        self.assertIn('Nº 1/5', texto)
+        self.assertIn('Envio: 48648402001', texto)          # a etiqueta original continua lá (vetor, não imagem)
+
+    def test_pdf_invalido(self):
+        with self.assertRaises(etiquetas.PdfInvalido):
+            etiquetas.ler(b'isto nao e pdf')
+
+    def test_coleta(self):
+        self.assertEqual(etiquetas.texto_coleta('2026-11-28T14:00:00.000-03:00'), 'sáb 28/11 14:00')
+        self.assertEqual(etiquetas.texto_coleta('2026-11-28T14:00:00', '09:30'), 'sáb 28/11 09:30')
+        self.assertEqual(etiquetas.texto_coleta(''), '')
+
+
+class Resp:
+    def __init__(self, status, dados=None):
+        self.status_code, self.dados = status, dados
+
+    def json(self):
+        return self.dados
+
+
+class TestRotas(unittest.TestCase):
+    def setUp(self):
+        app_mod.app.config['TESTING'] = True
+        self.c = app_mod.app.test_client()
+        self.assertEqual(self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'}).status_code, 302)
+        self.pdf = pdf_upseller(CASOS)
+
+    def test_pagina_no_menu(self):
+        html = self.c.get('/etiquetas').get_data(as_text=True)
+        self.assertIn('Etiquetas UpSeller', html)
+
+    def test_ler(self):
+        d = self.c.post('/api/etiquetas/ler', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf')}).get_json()
+        self.assertTrue(d['ok'])
+        self.assertEqual(d['resumo'], {'etiquetas': 5, 'sem_sku': 1, 'por_plataforma': {'ML': 3, 'SHOPEE': 1, 'TIKTOK': 1}, 'varios_produtos': 1})
+
+    def test_ler_recusa_nao_pdf(self):
+        r = self.c.post('/api/etiquetas/ler', data={'arquivo': (io.BytesIO(b'oi'), 'x.pdf')})
+        self.assertEqual(r.status_code, 400)
+
+    def test_ml_acha_a_conta_dona_do_envio(self):
+        def get(url, headers=None, timeout=None):
+            tk = headers['Authorization']
+            if url.endswith('/shipments/48648402000'):
+                if tk != 'Bearer tk-ML44':
+                    return Resp(403)
+                return Resp(200, {'order_id': 2000011, 'lead_time': {'estimated_handling_limit': {'date': '2026-11-28T14:00:00.000-03:00'}}})
+            if url.endswith('/orders/2000011'):
+                return Resp(200, {'id': 2000011, 'pack_id': 2000099})
+            return Resp(404)
+        with mock.patch.object(fontes, 'token', side_effect=lambda c: 'tk-' + c), mock.patch.object(fontes._SESS, 'get', side_effect=get):
+            d = self.c.post('/api/etiquetas/ml', json={'envios': ['48648402000', '123']}).get_json()
+        self.assertTrue(d['somente_leitura'])
+        self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'erro': ''})
+        self.assertEqual(len(d['info']), 1)            # '123' não é nº de envio válido e nem é consultado
+
+    def test_gerar_com_extras(self):
+        extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}
+        r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'extras': json.dumps(extras), 'hora': '15:30'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, 'application/pdf')
+        doc = fitz.open(stream=r.data, filetype='pdf')
+        textos = [doc[i].get_text() for i in range(doc.page_count)]
+        vp = next(t for t in textos if 'VP4O_15m2' in t and 'Mantatec' in t)
+        self.assertIn('ML44', vp)
+        self.assertIn('Pedido 2000099', vp)
+        self.assertIn('sáb 28/11 15:30', vp)
+        shopee = next(t for t in textos if 'ACR_05' in t)
+        self.assertNotIn('ML19', shopee)              # extra de conta do ML não vale para etiqueta da Shopee
+
+
+if __name__ == '__main__':
+    unittest.main()

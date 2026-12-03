@@ -338,12 +338,13 @@ def _escreve(pg, x, y, linhas, fonte, tam, cor=(0, 0, 0), largura=None, centro=F
 
 def _texto_caixa(pg, rect, texto, fonte, maximo, minimo=6, cor=(0, 0, 0), centro=False, max_linhas=4, sku=False):
     tam, linhas = None, None
-    if sku:          # SKU: melhor numa linha só (ou no menor nº de linhas) enquanto a letra continuar grande
-        for n in range(1, max_linhas):
+    if sku:          # SKU: o nº de linhas (quebrando no _ - / .) que deixa a letra MAIOR; só fica com menos linhas se a
+        for n in range(1, max_linhas + 1):          # letra for quase do mesmo tamanho (até 8% menor)
             t, ls = _cabe(texto, fonte, rect.width, rect.height, maximo, minimo, n, True)
-            if len(ls) <= n and t >= max(minimo, maximo * 0.55) and len(''.join(ls)) >= len(texto.replace(' ', '')) - 1:
+            if len(ls) > n or len(''.join(ls)) < len(texto.replace(' ', '')) - 1:
+                continue
+            if tam is None or t > tam * 1.08:
                 tam, linhas = t, ls
-                break
     if tam is None:
         tam, linhas = _cabe(texto, fonte, rect.width, rect.height, maximo, minimo, max_linhas, sku)
     alt = len(linhas) * tam * 1.16
@@ -410,7 +411,7 @@ def _qtd(pg, rect, qtd, destaque):
     _escreve(pg, rect.x0, rect.y1 - tam_rot * 1.35, [rot], FONTE, tam_rot, cor, rect.width, centro=True)
 
 
-def _desenha_lado(pg, e, total, area, sku_max=48, qtd_max=70, linha2=None, impresso=''):
+def _desenha_lado(pg, e, total, area, sku_max=64, qtd_max=70, linha2=None, impresso=''):
     """Metade do SKU da etiqueta grande. `impresso` = data e hora da impressão (terceira linha do cabeçalho)."""
     x0, y0, x1, y1 = area
     larg = x1 - x0
@@ -565,7 +566,7 @@ def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
     _texto_caixa(pg, fitz.Rect(x_conta, y0, x1 - tw - 5, y0 + 8), conta, NEGRITO, 6.5, 4, max_linhas=1)
     # rodapé: pedido · impresso
     ped = e.get('pedido') or (('Envio ' + e['envio']) if e.get('envio') else '')
-    rod = ' · '.join(x for x in (('Ped ' + ped) if ped and not ped.startswith('Envio') else ped, impresso) if x)
+    rod = ' · '.join(x for x in (('Pedido ' + ped) if ped and not ped.startswith('Envio') else ped, impresso) if x)
     if rod:
         _texto_caixa(pg, fitz.Rect(x0, y1 - 6.5, x1, y1), texto_legivel(rod), FONTE, 5.5, 3.5, centro=True, max_linhas=1)
     pg.draw_line((x0, y0 + 9), (x1, y0 + 9), color=(0, 0, 0), width=0.6)
@@ -576,7 +577,7 @@ def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
         return
     if len(itens) == 1:
         it = itens[0]
-        alt_q = corpo.height * 0.42
+        alt_q = corpo.height * 0.36
         area_sku = fitz.Rect(corpo.x0, corpo.y0, corpo.x1, corpo.y1 - alt_q - 2)
         _texto_caixa(pg, area_sku, it['sku'], NEGRITO, 40, 5, centro=True, max_linhas=3, sku=True)
         q = fitz.Rect(corpo.x0 + larg / 2 - alt_q * 0.8, corpo.y1 - alt_q, corpo.x0 + larg / 2 + alt_q * 0.8, corpo.y1)

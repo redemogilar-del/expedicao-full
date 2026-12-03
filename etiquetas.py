@@ -539,14 +539,28 @@ def _get(tk, caminho):
     return None, 'sem resposta'
 
 
-def info_envio_ml(envio, tokens):
+def _pedido_do_envio(tk, envio, sh):
+    """Id do pedido do envio: `order_id` do envio; se não vier, os itens do envio (`/shipments/{id}/items`)."""
+    ped = sh.get('order_id') if isinstance(sh, dict) else None
+    if ped:
+        return str(ped)
+    itens, _ = _get(tk, '/shipments/%s/items' % envio)
+    for it in itens if isinstance(itens, list) else []:
+        if isinstance(it, dict) and it.get('order_id'):
+            return str(it['order_id'])
+    return ''
+
+
+def info_envio_ml(envio, tokens, conta_provavel=''):
     """{envio, conta, pedido, venda, coleta_dt, erro}: acha de qual conta é o envio (só a dona lê) e o nº da venda
-    (carrinho/pack_id quando houver, como o ML mostra). `tokens` = {conta: token}."""
+    (carrinho/pack_id quando houver, que é o nº que o ML mostra em Vendas; senão o id do pedido).
+    `tokens` = {conta: token}; a conta lida na etiqueta (`conta_provavel`) é tentada primeiro."""
     saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'erro': ''}
     if not _RE_NUM.match(str(envio or '')):
         saida['erro'] = 'nº de envio inválido'
         return saida
-    for conta, tk in tokens.items():
+    ordem = sorted(tokens.items(), key=lambda kv: kv[0] != conta_provavel)
+    for conta, tk in ordem:
         sh, erro = _get(tk, '/shipments/%s' % envio)
         if not isinstance(sh, dict):
             saida['erro'] = erro
@@ -556,13 +570,15 @@ def info_envio_ml(envio, tokens):
         lim = ((sh.get('lead_time') or {}).get('estimated_handling_limit') or {}).get('date') or ''
         if re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', str(lim)):
             saida['coleta_dt'] = str(lim)[:16]
-        ped = sh.get('order_id')
+        ped = _pedido_do_envio(tk, envio, sh)
         if ped:
-            saida['pedido'] = str(ped)
+            saida['pedido'] = ped
             od, _ = _get(tk, '/orders/%s' % ped)
             saida['venda'] = str((od or {}).get('pack_id') or ped)
+        else:
+            saida['erro'] = 'o Mercado Livre não informou o pedido deste envio'
         return saida
-    saida['erro'] = saida['erro'] or 'envio não encontrado nas contas'
+    saida['erro'] = 'não consegui ler o envio no Mercado Livre (%s)' % (saida['erro'] or 'sem resposta')
     return saida
 
 

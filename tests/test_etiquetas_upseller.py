@@ -168,6 +168,25 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'erro': ''})
         self.assertEqual(len(d['info']), 1)            # '123' não é nº de envio válido e nem é consultado
 
+    def test_ml_pedido_pelos_itens_do_envio_e_conta_da_etiqueta_primeiro(self):
+        chamadas = []
+
+        def get(url, headers=None, timeout=None):
+            chamadas.append((headers['Authorization'], url.rsplit('/', 2)[-2:]))
+            if headers['Authorization'] != 'Bearer tk-ML19':
+                return Resp(403)
+            if url.endswith('/shipments/48711291192'):
+                return Resp(200, {'status': 'ready_to_ship'})                 # sem order_id
+            if url.endswith('/shipments/48711291192/items'):
+                return Resp(200, [{'order_id': 2000014000001, 'item_id': 'MLB1'}])
+            if url.endswith('/orders/2000014000001'):
+                return Resp(200, {'id': 2000014000001, 'pack_id': None})
+            return Resp(404)
+        with mock.patch.object(fontes, 'token', side_effect=lambda c: 'tk-' + c), mock.patch.object(fontes._SESS, 'get', side_effect=get):
+            d = self.c.post('/api/etiquetas/ml', json={'envios': ['48711291192'], 'contas': {'48711291192': 'ML19'}}).get_json()
+        self.assertEqual((d['info'][0]['conta'], d['info'][0]['venda'], d['info'][0]['erro']), ('ML19', '2000014000001', ''))
+        self.assertEqual(chamadas[0][0], 'Bearer tk-ML19')                  # a conta lida na etiqueta vem primeiro
+
     def test_gerar_com_extras(self):
         extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}
         r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'extras': json.dumps(extras), 'hora': '15:30'})

@@ -89,6 +89,13 @@ class TestLeitura(unittest.TestCase):
         self.assertEqual(etiquetas.sku_legivel('Cadеira'), 'Cadeira')         # "е" cirílico
         self.assertEqual(etiquetas.grupo_do_sku('VP4O_40m2'), 'VP')
 
+    def test_conta_pelo_remetente(self):
+        self.assertEqual(etiquetas.conta_do_remetente('MOGICOR DISTRIBUIDORA LTD #1259113738\nAvenida X'), 'ML44')
+        self.assertEqual(etiquetas.conta_do_remetente('VEDAPRO DISTRIBUIDORA EIR #201547462\n'), 'ML19')
+        self.assertEqual(etiquetas.conta_do_remetente('OUTRA LOJA #999999999\n'), '')
+        e = next(x for x in self.etqs if x['pagina'] == 0)
+        self.assertEqual(e['conta'], 'ML44')             # o PDF de teste usa o remetente da MOGICOR
+
     def test_rodape_do_pdf_real(self):
         # como vem no PDF do UpSeller de 03/12/2026: sem título, e a quantidade > 1 entre parênteses na linha de baixo
         _, itens = etiquetas._rodape('SKU: 1; Total Items: 2; #UP51AX068261; Deadline:04/12/2026\n1. GR@N!T!N@_2Okg (Branco)\n( *2 )\n')

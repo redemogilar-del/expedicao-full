@@ -94,6 +94,12 @@ def grupo_do_sku(sku):
 # ---------------------------------------------------------------- leitura
 _RE_RODAPE = re.compile(r'SKU\s*:\s*(\d+)\s*;\s*Total\s*Items?\s*:\s*(\d+)\s*;?(.*)$', re.I | re.S)
 _RE_UPSELLER = re.compile(r'#?\b(UP[0-9A-Z]{8,14})\b')
+_RE_VENDEDOR = re.compile(r'^\s*(.{3,80}?)\s*#(\d{6,12})\s*$', re.M)
+# Conta pelo remetente da etiqueta do ML ("MOGICOR DISTRIBUIDORA LTD #1259113738"): vale mesmo sem acesso ao ML.
+# MOGICOR = ML44 (conferido no UpSeller em 03/12/2026: pedido UP51AX068021 da loja "Mercado Livre 44");
+# VEDAPRO = ML19 (a outra conta). A consulta ao ML, quando funciona, confirma ou corrige.
+CONTA_POR_VENDEDOR = {'1259113738': 'ML44', '201547462': 'ML19'}
+CONTA_POR_NOME = (('MOGICOR', 'ML44'), ('VEDAPRO', 'ML19'))
 _RE_ENVIO = re.compile(r'Envio\s*:?\s*(\d[\d\s]{8,14}\d)', re.I)
 _RE_DESPACHAR = re.compile(r'Despachar\s*:\s*([^\n]{3,30})', re.I)
 _RE_DEADLINE = re.compile(r'Deadline\s*:\s*(\d{2}/\d{2}/\d{4})', re.I)
@@ -162,6 +168,17 @@ def _rodape(texto):
     return {'skus': int(m.group(1)), 'total': int(m.group(2))}, itens
 
 
+def conta_do_remetente(texto):
+    """ML19/ML44 pelo remetente impresso na etiqueta do ML ('' se não reconhecer)."""
+    for nome, num in _RE_VENDEDOR.findall(texto or ''):
+        if num in CONTA_POR_VENDEDOR:
+            return CONTA_POR_VENDEDOR[num]
+        for chave, conta in CONTA_POR_NOME:
+            if chave in nome.upper():
+                return conta
+    return ''
+
+
 def _ler_pagina(pg, n):
     texto = pg.get_text('text') or ''
     cont, itens = _rodape(texto)
@@ -178,7 +195,7 @@ def _ler_pagina(pg, n):
     desp = _RE_DESPACHAR.search(texto)
     dl = _RE_DEADLINE.search(texto)
     return {
-        'pagina': n, 'plataforma': plat, 'conta': {'ML': '', 'SHOPEE': 'Shopee', 'TIKTOK': 'TikTok'}.get(plat, ''),
+        'pagina': n, 'plataforma': plat, 'conta': conta_do_remetente(texto) if plat == 'ML' else {'SHOPEE': 'Shopee', 'TIKTOK': 'TikTok'}.get(plat, ''),
         'itens': itens, 'total_itens': (cont or {}).get('total') or sum(i['qtd'] for i in itens),
         'envio': re.sub(r'\s', '', env.group(1)) if env else '', 'pedido': pedido, 'upseller': ups.group(1) if ups else '',
         'despachar': desp.group(1).strip() if desp else '', 'deadline': dl.group(1) if dl else '',
@@ -327,10 +344,12 @@ def _area_original(src):
     (nº UP… e data) nem o "1/1"."""
     pagina = src.rect
     blocos = src.get_text('blocks') or []
-    corte = pagina.y1
+    corte, topo = pagina.y1, pagina.y0
     for b in blocos:
         if _RE_RODAPE.search(b[4] or ''):
             corte = min(corte, b[1])
+        elif re.match(r'^\s*#?UP[0-9A-Z]{8,}', b[4] or '') and b[3] < pagina.height * 0.15:
+            topo = max(topo, b[3])            # cabeçalho "UP… data hora  1/50" fica de fora do recorte
     caixas = []
     try:
         for d in src.get_drawings():
@@ -349,7 +368,7 @@ def _area_original(src):
         if re.match(r'^\d+/\d+$', t) or re.match(r'^#?UP[0-9A-Z]{8,}', t):
             continue
         caixas.append(fitz.Rect(b[:4]))
-    limite = fitz.Rect(pagina.x0, pagina.y0, pagina.x1, corte)
+    limite = fitz.Rect(pagina.x0, topo, pagina.x1, corte)
     caixas = [c & limite for c in caixas]
     caixas = [c for c in caixas if not c.is_empty and c.width > 0.5 and c.height > 0.5]
     if not caixas:

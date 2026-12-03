@@ -97,7 +97,7 @@ _RE_UPSELLER = re.compile(r'#?\b(UP[0-9A-Z]{8,14})\b')
 _RE_VENDEDOR = re.compile(r'^\s*(.{3,80}?)\s*#(\d{6,12})\s*$', re.M)
 # Conta pelo remetente da etiqueta do ML ("MOGICOR DISTRIBUIDORA LTD #1259113738"): vale mesmo sem acesso ao ML.
 # MOGICOR = ML44 (conferido no UpSeller em 03/12/2026: pedido UP51AX068021 da loja "Mercado Livre 44");
-# VEDAPRO = ML19 (a outra conta). A consulta ao ML, quando funciona, confirma ou corrige.
+# VEDAPRO = ML19 (confirmado pelo dono em 03/12/2026). A consulta ao ML, quando funciona, confirma ou corrige.
 CONTA_POR_VENDEDOR = {'1259113738': 'ML44', '201547462': 'ML19'}
 CONTA_POR_NOME = (('MOGICOR', 'ML44'), ('VEDAPRO', 'ML19'))
 _RE_ENVIO = re.compile(r'Envio\s*:?\s*(\d[\d\s]{8,14}\d)', re.I)

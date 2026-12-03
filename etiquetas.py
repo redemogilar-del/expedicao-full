@@ -30,9 +30,30 @@ class PdfInvalido(ValueError):
 _DISFARCES = {'@': 'A', '$': 'S', '!': 'I', '|': 'I', '€': 'E', '£': 'E', '§': 'S', 'ª': 'A', '°': 'O', 'º': 'O', 'ø': 'O', 'Ø': 'O'}
 
 
+def zero_ou_o(t):
+    """No SKU do ML o 0 e o O são trocados de propósito (DR£N0_1OO_1O = DRENO_100_10). Cada 0/O vira o que combina
+    com o vizinho: depois de número é zero, depois de letra é O; no começo de um pedaço, olha o próximo."""
+    saida = []
+    for i, c in enumerate(t):
+        if c in '0O':
+            ant = saida[-1] if saida else ''
+            prox = t[i + 1] if i + 1 < len(t) else ''
+            if ant.isdigit():
+                c = '0'
+            elif ant.isalpha():
+                c = 'o' if ant.islower() else 'O'
+            elif prox.isdigit():
+                c = '0'
+            elif prox.isalpha() and prox not in '0O':
+                c = 'O'
+        saida.append(c)
+    return ''.join(saida)
+
+
 def sku_legivel(s):
-    """'SUPƐR_Pr0_M@RF' -> 'SUPER_Pr0_MARF': troca os disfarces por letras normais, tira acentos e o que não for letra,
-    número ou separador simples. Os números ficam como estão (VP40 continua VP40)."""
+    """'SUPƐR_PR0_M@RF_1OOml' -> 'SUPER_PRO_MARF_100ml': troca os disfarces por letras normais (@ = A, £/Ɛ = E, ! = I,
+    letras gregas/cirílicas), acerta 0/O pelo vizinho (`zero_ou_o`), tira acentos e o que não for letra, número ou
+    separador simples."""
     saida = []
     for c in str(s or ''):
         c = _DISFARCES.get(c, c)
@@ -44,7 +65,7 @@ def sku_legivel(s):
         saida.append(c if c.isascii() else '')
     t = ''.join(saida)
     t = re.sub(r'[^A-Za-z0-9_\-/.,+ ]', '', t)
-    return re.sub(r'\s+', ' ', t).strip()
+    return zero_ou_o(re.sub(r'\s+', ' ', t).strip())
 
 
 def texto_legivel(s):
@@ -110,7 +131,7 @@ def _separa_itens(resto):
         q = re.search(r'\*\s*(\d{1,4})\b', trecho)
         if not q:
             continue
-        corpo = (trecho[:q.start()] + ' ' + trecho[q.end():]).strip()
+        corpo = re.sub(r'\(\s*\)', ' ', trecho[:q.start()] + ' ' + trecho[q.end():]).strip()     # 'SKU (Branco) ( *2 )'
         saida.append((re.sub(r'\s+', ' ', corpo), int(q.group(1))))
     return saida
 
@@ -239,7 +260,8 @@ def _pedacos(texto, sku):
     return [p + ' ' for p in texto.split(' ')]
 
 
-def _quebra(texto, fonte, tam, largura, sku=False):
+def _quebra(texto, fonte, tam, largura, sku=False, cortes=None):
+    """Quebra em linhas. `cortes` (lista) recebe True se alguma palavra precisou ser cortada no meio."""
     linhas, atual = [], ''
     for pedaco in _pedacos(texto, sku):
         if _larg((atual + pedaco).rstrip(), fonte, tam) <= largura:
@@ -249,6 +271,8 @@ def _quebra(texto, fonte, tam, largura, sku=False):
             linhas.append(atual.rstrip())
         atual = ''
         while _larg(pedaco.rstrip(), fonte, tam) > largura and len(pedaco.rstrip()) > 1:    # pedaço maior que a linha: corta
+            if cortes is not None:
+                cortes.append(True)
             k = len(pedaco)
             while k > 1 and _larg(pedaco[:k], fonte, tam) > largura:
                 k -= 1
@@ -261,11 +285,13 @@ def _quebra(texto, fonte, tam, largura, sku=False):
 
 
 def _cabe(texto, fonte, largura, altura, maximo, minimo=6, max_linhas=4, sku=False):
-    """Maior tamanho de letra em que o texto cabe na caixa (quebrando em linhas)."""
+    """Maior tamanho de letra em que o texto cabe na caixa (quebrando em linhas). No SKU, só aceita cortar uma palavra
+    no meio (GRANITI/NA) se nem no menor tamanho ela couber inteira."""
     tam = maximo
     while tam > minimo:
-        linhas = _quebra(texto, fonte, tam, largura, sku)
-        if len(linhas) <= max_linhas and len(linhas) * tam * 1.08 <= altura:
+        cortes = []
+        linhas = _quebra(texto, fonte, tam, largura, sku, cortes)
+        if len(linhas) <= max_linhas and len(linhas) * tam * 1.08 <= altura and not (sku and cortes):
             return tam, linhas
         tam -= 0.5
     return minimo, _quebra(texto, fonte, minimo, largura, sku)[:max_linhas]

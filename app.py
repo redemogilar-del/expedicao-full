@@ -18,6 +18,7 @@ from werkzeug.security import check_password_hash
 
 import envios
 import conhecimento
+import divididas
 import fontes
 import precos
 import shopee
@@ -139,7 +140,13 @@ def perguntas_pagina():
 
 @app.get('/vendas')
 def vendas_pagina():
-    return render_template('vendas.html', abas=ABAS, ativa='vendas', padrao=vendas.PADRAO, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'))
+    return render_template('vendas.html', abas=ABAS, ativa='vendas', padrao=vendas.PADRAO, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'),
+                           aviso_auto=_aviso_auto(), aviso_modelo=divididas.MODELO, aviso_confirmacao=divididas.CONFIRMACAO)
+
+
+def _aviso_auto():
+    """EXP_AVISO_PACOTES_AUTO=1 no Render: a tela manda sozinha o aviso de "venda dividida em pacotes" ao terminar a busca."""
+    return os.getenv('EXP_AVISO_PACOTES_AUTO', '').strip() == '1'
 
 
 def _erro(exc):
@@ -684,7 +691,7 @@ if __name__ == '__main__':
 
 # ------------------------------------------------------------------ Vendas do dia (lucro por venda)
 CONTAS_VENDAS = fontes.CONTAS + (shopee.CONTA,)      # a Vendas do dia mostra ML19, ML44 e a loja da Shopee
-_CAMPOS_TXT = ('conta', 'pedido', 'data', 'mlb', 'sku', 'titulo', 'grupo', 'logistica', 'status_envio', 'substatus', 'status_rotulo', 'obs', 'meta_origem', 'pack_id', 'envio_id', 'pedido_upseller', 'limite_envio', 'limite_dt', 'sku_orig', 'frete_editado', 'anuncio')
+_CAMPOS_TXT = ('conta', 'pedido', 'data', 'mlb', 'sku', 'titulo', 'grupo', 'logistica', 'status_envio', 'substatus', 'status_rotulo', 'obs', 'meta_origem', 'pack_id', 'envio_id', 'pedido_upseller', 'limite_envio', 'limite_dt', 'sku_orig', 'frete_editado', 'anuncio', 'pacotes', 'pacote_num', 'envios_venda')
 
 
 def _params_vendas(c):
@@ -1659,3 +1666,50 @@ def api_vendas_exportar_manual():
         return send_file(buf, mimetype=XLSX, as_attachment=True, download_name='fazer_na_mao_%s.xlsx' % datetime.now(FUSO).strftime('%Y-%m-%d_%H%M'))
     except Exception as exc:
         return _erro(exc)
+
+
+# ------------------------------------------------------------------ Vendas divididas em pacotes (aviso ao comprador)
+def _por_conta(lista):
+    por = {}
+    for v in lista:
+        por.setdefault(v['conta'], []).append(v['pack'])
+    return por
+
+
+@app.post('/api/vendas/divididas-estado')
+def api_vendas_divididas_estado():
+    """SOMENTE LEITURA: para cada venda dividida, se o aviso já foi enviado e se o ML deixa enviar."""
+    try:
+        lista = divididas.validar(request.get_json(silent=True) or {})
+        saida = []
+        for conta, packs in _por_conta(lista).items():
+            tk = fontes.token(conta)
+            vendedor = fontes._vendedor(conta, tk)
+            with ThreadPoolExecutor(max_workers=min(4, len(packs))) as ex:
+                saida += list(ex.map(lambda p: divididas.estado(conta, tk, vendedor, p), packs))
+        return jsonify(ok=True, somente_leitura=True, estados=saida)
+    except Exception as exc:
+        return _erro_fonte(exc)
+
+
+@app.post('/api/vendas/divididas-avisar')
+def api_vendas_divididas_avisar():
+    """Manda ao comprador o aviso de que a venda veio em N pacotes. Exige confirmação; uma vez por venda (confere na conversa)."""
+    try:
+        c = request.get_json(silent=True) or {}
+        if c.get('confirmacao') != divididas.CONFIRMACAO:
+            raise envios.ArquivoInvalido('Confirmação obrigatória para enviar o aviso ao comprador.')
+        if c.get('automatico') is True and not _aviso_auto():
+            raise envios.ArquivoInvalido('O envio automático do aviso está desligado (EXP_AVISO_PACOTES_AUTO no Render). Envie pela caixa, com confirmação.')
+        lista = divididas.validar(c)
+        resultados = []
+        for conta, packs in _por_conta(lista).items():
+            tk = fontes.token(conta)
+            vendedor = fontes._vendedor(conta, tk)
+            for p in packs:                                   # um por vez: o ML trava mensagens simultâneas da mesma conta (409)
+                r = divididas.avisar(conta, tk, vendedor, p)
+                log.info('AVISO PACOTES %s %s: %s %s', conta, p, r['status'], 'auto' if c.get('automatico') is True else 'manual')
+                resultados.append(r)
+        return jsonify(ok=True, somente_leitura=False, resultados=resultados, enviados=sum(r['status'] == 'OK' for r in resultados))
+    except Exception as exc:
+        return _erro_fonte(exc)

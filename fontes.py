@@ -452,7 +452,7 @@ def _grupo_envio(logistica, status):
     return 'enviado' if str(status or '').lower() in FINAIS_ENVIO else 'a_enviar'
 
 
-def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None):
+def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None):
     """{'frete', 'logistica', 'status_envio', 'divisor', 'erro'} do envio de um pedido."""
     env = (ped.get('shipping') or {}).get('id')
     if not env and ped.get('id'):                  # a busca às vezes vem sem o envio: confere no pedido completo antes de desistir
@@ -460,7 +460,7 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
             env = ((_ml(tk, '/orders/%s' % ped['id']) or {}).get('shipping') or {}).get('id')
         except (RuntimeError, ValueError, AttributeError):
             env = None
-    saida = {'frete': None, 'logistica': '', 'status_envio': '', 'substatus': '', 'divisor': 1, 'erro': '', 'limite': '', 'limite_dt': '', 'envio_id': str(env or '')}
+    saida = {'frete': None, 'logistica': '', 'status_envio': '', 'substatus': '', 'divisor': 1, 'erro': '', 'limite': '', 'limite_dt': '', 'envio_id': str(env or ''), 'pacotes': 1, 'pacote_num': 1, 'envios_venda': ''}
     if not env:
         saida['erro'] = 'Pedido sem envio'
         return saida
@@ -486,17 +486,66 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
     except RuntimeError as exc:
         saida['erro'] = saida['erro'] or 'Frete não consultado (%s)' % str(exc)[:40]
     pack = ped.get('pack_id')
-    if pack and saida['frete'] is not None:
-        try:
-            ped_pack = _ml(tk, '/packs/%s' % pack)
-            n = len((ped_pack or {}).get('orders') or [])
-            if n > 1:
-                saida['divisor'] = n
-            elif n == 0:
+    if pack:
+        info = info_pack(tk, pack, cache)
+        if info is None or not info['n']:
+            if saida['frete'] is not None:
                 saida['frete'], saida['erro'] = None, 'Carrinho não conferido'
-        except RuntimeError:
-            saida['frete'], saida['erro'] = None, 'Carrinho não conferido'
+        elif info['completo']:
+            mesmo = sum(1 for e in info['por_pedido'].values() if e == str(env))      # o frete do envio se divide só entre os pedidos que vão NESTE envio
+            if mesmo > 1:
+                saida['divisor'] = mesmo
+            if len(info['envios']) > 1 and str(env) in info['envios']:                # o ML separou a venda em mais de um envio (mais de uma etiqueta)
+                saida['pacotes'] = len(info['envios'])
+                saida['pacote_num'] = info['envios'].index(str(env)) + 1
+                saida['envios_venda'] = ','.join(info['envios'])
+        elif info['n'] > 1:
+            saida['divisor'] = info['n']                                               # não deu para ler todos os pedidos: regra antiga (divide por todos)
+            saida['erro'] = saida['erro'] or 'Não consegui conferir se a venda foi dividida em pacotes'
     return saida
+
+
+MAX_PEDIDOS_PACK = 10
+
+
+def info_pack(tk, pack, cache=None):
+    """Pedidos e envios de um carrinho (venda do ML). Só leitura.
+
+    Devolve {'n': nº de pedidos no carrinho, 'por_pedido': {pedido: envio} (só pedidos vivos), 'envios': [envios distintos, em ordem],
+    'completo': True se todos os pedidos foram lidos} ou None se nem o carrinho foi lido.
+    Quando o ML separa uma venda em pacotes, os pedidos do mesmo carrinho ficam com envios diferentes (uma etiqueta por envio).
+    `cache` (dict) evita ler o mesmo carrinho de novo na mesma busca.
+    """
+    chave = str(pack)
+    if cache is not None:
+        with _LOCK:
+            if chave in cache:
+                return cache[chave]
+    try:
+        ordens = [str((o or {}).get('id') or '') for o in ((_ml(tk, '/packs/%s' % pack) or {}).get('orders') or [])]
+    except (RuntimeError, ValueError, AttributeError):
+        info = None
+    else:
+        ordens = [o for o in ordens if o]
+        info = {'n': len(ordens), 'por_pedido': {}, 'envios': [], 'completo': True}
+        if len(ordens) > 1:
+            for oid in ordens[:MAX_PEDIDOS_PACK]:
+                try:
+                    p = _ml(tk, '/orders/%s' % oid) or {}
+                except (RuntimeError, ValueError):
+                    info['completo'] = False
+                    continue
+                if str(p.get('status') or '') in ('cancelled', 'invalid'):
+                    continue                                                           # pedido antigo que o ML cancelou ao separar
+                env = str((p.get('shipping') or {}).get('id') or '')
+                if env:
+                    info['por_pedido'][oid] = env
+            info['completo'] = info['completo'] and len(ordens) <= MAX_PEDIDOS_PACK
+            info['envios'] = sorted(set(info['por_pedido'].values()), key=lambda e: (len(e), e))
+    if cache is not None:
+        with _LOCK:
+            cache[chave] = info
+    return info
 
 
 def _motivo_fora(saida, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None):
@@ -646,6 +695,8 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
             obs = env['erro']
             if env['divisor'] > 1:
                 obs = (obs + '; ' if obs else '') + 'Carrinho com %d pedidos: frete dividido igualmente' % env['divisor']
+            if env.get('pacotes', 1) > 1:
+                obs = (obs + '; ' if obs else '') + 'Venda dividida pelo ML em %d pacotes (este é o %d)' % (env['pacotes'], env['pacote_num'])
             itens.append({
                 'conta': conta, 'pedido': str(ped.get('id') or ''), 'pack_id': str(ped.get('pack_id') or ''), 'envio_id': env.get('envio_id', ''), 'data': str(ped.get('date_created') or '')[:16].replace('T', ' '),
                 'mlb': mlb, 'sku': str(it.get('seller_sku') or it.get('seller_custom_field') or r.get('seller_sku') or '').strip()[:80],
@@ -655,6 +706,7 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
                 'grupo': _grupo_envio(env['logistica'], env['status_envio']), 'logistica': env['logistica'], 'status_envio': env['status_envio'], 'substatus': env['substatus'],
                 'status_rotulo': (rotulo_envio(env['status_envio'], env['substatus']) if env['status_envio'] else 'Não consultado') + (' · enviar até %s/%s%s' % (env['limite'][8:10], env['limite'][5:7], (' ' + env['limite_dt'][11:16]) if env['limite_dt'] else '') if env['limite'] and env['status_envio'].lower() not in FINAIS_ENVIO else ''),
                 'limite_envio': env['limite'], 'limite_dt': env['limite_dt'], 'preco_ml': precos_ml.get(mlb), 'obs': obs,
+                'pacotes': env.get('pacotes', 1), 'pacote_num': env.get('pacote_num', 1), 'envios_venda': env.get('envios_venda', ''),
             })
     return itens
 
@@ -679,7 +731,8 @@ def pedidos_financeiros(conta, inicio, fim, offset=0, limite=20, somente_a_envia
     pedidos = [p for p in dados['results'] if isinstance(p, dict)]
     ativos = [p for p in pedidos if str(p.get('status') or '') not in ('cancelled', 'invalid')]
     with ThreadPoolExecutor(max_workers=6) as ex:
-        envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, somente_a_enviar, etapa, vence_ate, vence_apos, expira_ate), ativos))
+        cache = {}
+        envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, somente_a_enviar, etapa, vence_ate, vence_apos, expira_ate, cache), ativos))
     itens = _itens_dos_pedidos(conta, tk, ativos, envios)
     pag = dados.get('paging') or {}
     total = int(pag.get('total') or 0)
@@ -820,7 +873,8 @@ def pedidos_por_numero(conta_dica, numeros):
         tk, vendedor = lista[0][1], lista[0][2]
         peds = [x[3] for x in lista]
         with ThreadPoolExecutor(max_workers=6) as ex:
-            envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, False), peds))
+            cache = {}
+            envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, False, cache=cache), peds))
         for it in _itens_dos_pedidos(c, tk, peds, envios):
             it['pedido_upseller'] = next((x[0] for x in lista if str(x[3].get('id')) == it['pedido']), '')
             itens.append(it)

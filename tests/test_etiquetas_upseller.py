@@ -233,7 +233,7 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(r.mimetype, 'application/pdf')
         doc = fitz.open(stream=r.data, filetype='pdf')
         textos = [doc[i].get_text() for i in range(doc.page_count)]
-        vp = next(t for t in textos if 'VP40_15m2' in t and 'Mantatec' in t)
+        vp = next(t for t in textos if 'VP40_15m2' in t.replace('_\n', '_') and 'Mantatec' in t)    # o SKU pode quebrar no _
         self.assertIn('ML44', vp)
         self.assertIn('Pedido 2000099', vp)
         self.assertIn('sáb 28/11 15:30', vp)

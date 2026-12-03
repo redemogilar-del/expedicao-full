@@ -396,7 +396,8 @@ def _qtd(pg, rect, qtd, destaque):
     _escreve(pg, rect.x0, rect.y1 - tam_rot * 1.35, [rot], FONTE, tam_rot, cor, rect.width, centro=True)
 
 
-def _desenha_lado(pg, e, total, area):
+def _desenha_lado(pg, e, total, area, sku_max=48, qtd_max=70, linha2=None):
+    """Metade do SKU (ou a etiqueta inteira, na de conferência, com `sku_max`/`qtd_max` maiores e `linha2` própria)."""
     x0, y0, x1, y1 = area
     larg = x1 - x0
     # topo: conta · pedido  |  nº da etiqueta
@@ -410,7 +411,8 @@ def _desenha_lado(pg, e, total, area):
     coleta = e.get('coleta') or ''
     if not coleta and e.get('despachar'):
         coleta = 'Despachar: ' + e['despachar']
-    linha2 = ('Coleta: ' + coleta if coleta and not coleta.startswith('Despachar') else coleta)
+    if linha2 is None:
+        linha2 = ('Coleta: ' + coleta if coleta and not coleta.startswith('Despachar') else coleta)
     grupo = 'Grupo ' + (e.get('grupo') or '')
     tg = _larg(grupo, NEGRITO, 8)
     pg.insert_text((x1 - tg, y0 + 21), grupo, fontname=NEGRITO, fontsize=8)
@@ -424,11 +426,11 @@ def _desenha_lado(pg, e, total, area):
         return
     if len(itens) == 1:
         it = itens[0]
-        alt_q = min(70, corpo.height * 0.36)
+        alt_q = min(qtd_max, corpo.height * 0.36)
         desc = ' · '.join(x for x in (it.get('variacao'), it.get('descricao')) if x)
         tem_desc = bool(desc)
         area_sku = fitz.Rect(corpo.x0, corpo.y0, corpo.x1, corpo.y1 - alt_q - (24 if tem_desc else 6))
-        _texto_caixa(pg, area_sku, it['sku'], NEGRITO, 48, 10, centro=True, max_linhas=3, sku=True)
+        _texto_caixa(pg, area_sku, it['sku'], NEGRITO, sku_max, 10, centro=True, max_linhas=3, sku=True)
         if tem_desc:
             _texto_caixa(pg, fitz.Rect(corpo.x0, area_sku.y1 + 1, corpo.x1, area_sku.y1 + 21), desc, FONTE, 8, 5, centro=True, max_linhas=2)
         q = fitz.Rect(corpo.x0 + larg / 2 - alt_q * 0.75, corpo.y1 - alt_q, corpo.x0 + larg / 2 + alt_q * 0.75, corpo.y1)
@@ -486,17 +488,10 @@ def _etiqueta_deitada(dst, src_doc, e, total):
     return pg
 
 
-def gerar(dados, etqs, em_pe=True):
-    """PDF novo com as etiquetas na ordem de `etqs` (cada uma com `pagina` do PDF original)."""
-    src = abrir(dados)
-    deitadas = fitz.open()
+def _finaliza(deitadas, em_pe=True):
+    """Gira as etiquetas montadas deitadas para a página em pé 100x150 (como a impressora térmica imprime)."""
     saida = fitz.open()
     try:
-        total = len(etqs)
-        for e in etqs:
-            if not isinstance(e.get('pagina'), int) or not 0 <= e['pagina'] < src.page_count:
-                raise PdfInvalido('A lista de etiquetas não bate com o PDF. Anexe o arquivo de novo.')
-            _etiqueta_deitada(deitadas, src, e, total)
         try:
             deitadas.subset_fonts()       # só as letras usadas (o PDF fica bem menor); sem o fontTools, segue com a fonte inteira
         except Exception:
@@ -510,9 +505,45 @@ def gerar(dados, etqs, em_pe=True):
                 pg.show_pdf_page(pg.rect, deitadas, i)
         return saida.tobytes(garbage=3, deflate=True)
     finally:
+        saida.close()
+
+
+def gerar(dados, etqs, em_pe=True):
+    """PDF novo com as etiquetas na ordem de `etqs` (cada uma com `pagina` do PDF original)."""
+    src = abrir(dados)
+    deitadas = fitz.open()
+    try:
+        total = len(etqs)
+        for e in etqs:
+            if not isinstance(e.get('pagina'), int) or not 0 <= e['pagina'] < src.page_count:
+                raise PdfInvalido('A lista de etiquetas não bate com o PDF. Anexe o arquivo de novo.')
+            _etiqueta_deitada(deitadas, src, e, total)
+        return _finaliza(deitadas, em_pe)
+    finally:
         src.close()
         deitadas.close()
-        saida.close()
+
+
+VIAS_CONFERENCIA = ('dentro da embalagem', 'fora da embalagem')
+
+
+def gerar_conferencia(etqs, em_pe=True):
+    """Segundo PDF: 2 etiquetas 10x15 por venda (uma vai dentro da embalagem, outra fora), na mesma ordem e numeração
+    da etiqueta de envio, só com SKU e quantidade ocupando a etiqueta toda. Serve para conferir a devolução."""
+    deitadas = fitz.open()
+    try:
+        total = len(etqs)
+        margem = 3 * MM
+        for e in etqs:
+            for via, onde in enumerate(VIAS_CONFERENCIA, 1):
+                pg = deitadas.new_page(width=LARG, height=ALT)
+                for nome, arq in _ARQ_FONTES.items():
+                    pg.insert_font(fontname=nome, fontfile=_os.path.join(_PASTA_FONTES, arq))
+                _desenha_lado(pg, e, total, (margem, margem, LARG - margem, ALT - margem), sku_max=110, qtd_max=120,
+                              linha2='Conferência de devolução · via %d de 2 · %s' % (via, onde))
+        return _finaliza(deitadas, em_pe)
+    finally:
+        deitadas.close()
 
 
 # ---------------------------------------------------------------- Mercado Livre (somente leitura)

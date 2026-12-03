@@ -8,7 +8,7 @@ const el = (tag, props, ...filhos) => {
   return e;
 };
 const LOTE_ML = 20, CHAVE_HORA = 'exp_etq_hora';
-let AVISO_ML = '', ARQ = null, ETQS = [], EXTRAS = {}, PDF_URL = null, PDF_NOME = '', OCUPADO = false;
+let AVISO_ML = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
 
 function mensagem(texto, tipo){ const m = $('eMsg'); m.textContent = texto || ''; m.hidden = !texto; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
 function progresso(texto, pct){
@@ -92,24 +92,34 @@ async function buscarMl(){
   AVISO_ML = ([...avisos].join(' ') + (semConta ? ' ' + semConta + ' etiqueta(s) do ML ficaram sem o nº do pedido (saem com o nº do envio; veja o motivo na coluna Pedido).' : '')).trim();
 }
 
-async function gerar(){
-  progresso('Montando o PDF novo…', 80);
-  const r = await fetch('/api/etiquetas/gerar', {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || ''})});
+const ARQUIVOS = {envio: {url: null, nome: ''}, conf: {url: null, nome: ''}};
+async function baixarPdf(rota, chave, padrao){
+  const r = await fetch(rota, {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || ''})});
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
   const blob = await r.blob();
   const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
-  if (PDF_URL) URL.revokeObjectURL(PDF_URL);
-  PDF_URL = URL.createObjectURL(blob); PDF_NOME = nome ? decodeURIComponent(nome[1]) : 'etiquetas_separacao.pdf';
+  const a = ARQUIVOS[chave];
+  if (a.url) URL.revokeObjectURL(a.url);
+  a.url = URL.createObjectURL(blob); a.nome = nome ? decodeURIComponent(nome[1]) : padrao;
+  baixar(chave);
+}
+async function gerar(){
+  progresso('Montando o PDF das etiquetas de envio…', 75);
+  await baixarPdf('/api/etiquetas/gerar', 'envio', 'etiquetas_separacao.pdf');
   $('eBaixar').disabled = false;
-  baixar();
+  progresso('Montando o PDF das etiquetas de conferência (2 por venda)…', 90);
+  await baixarPdf('/api/etiquetas/conferencia', 'conf', 'etiquetas_conferencia.pdf');
+  $('eBaixarConf').disabled = false;
   progresso(null);
   const semSku = ETQS.filter(e => !e.itens.length).length;
-  const txt = 'Pronto: ' + ETQS.length + ' etiqueta(s) no PDF "' + PDF_NOME + '". Se o download não abriu, use "Baixar PDF de novo".';
+  const txt = 'Pronto: 2 arquivos. "' + ARQUIVOS.envio.nome + '" (' + ETQS.length + ' etiquetas de envio) e "' + ARQUIVOS.conf.nome + '" (' + (ETQS.length * 2) + ' etiquetas de conferência: 2 por venda, uma dentro e outra fora da embalagem, mesma numeração). Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const atencao = (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU no PDF (estão no fim). ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
 }
-function baixar(){ if (!PDF_URL) return; const a = el('a', {href: PDF_URL, download: PDF_NOME}); document.body.append(a); a.click(); a.remove(); }
-$('eBaixar').onclick = baixar;
+function baixar(chave){ const f = ARQUIVOS[chave]; if (!f || !f.url) return; const a = el('a', {href: f.url, download: f.nome}); document.body.append(a); a.click(); a.remove(); }
+$('eBaixar').onclick = () => baixar('envio');
+$('eBaixarConf').onclick = () => baixar('conf');
+
 $('eRefazer').onclick = async () => {
   if (!ARQ || OCUPADO) return;
   OCUPADO = true; mensagem('');

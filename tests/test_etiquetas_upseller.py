@@ -114,6 +114,19 @@ class TestLeitura(unittest.TestCase):
         self.assertIn('Nº 1/5', texto)
         self.assertIn('Envio: 48648402001', texto)          # a etiqueta original continua lá (vetor, não imagem)
 
+    def test_conferencia_2_por_venda_mesma_ordem(self):
+        doc = fitz.open(stream=etiquetas.gerar_conferencia(self.etqs), filetype='pdf')
+        self.assertEqual(doc.page_count, 10)
+        self.assertAlmostEqual(doc[0].rect.width, 100 * MM, places=0)
+        t0, t1, t2 = doc[0].get_text(), doc[1].get_text(), doc[2].get_text()
+        self.assertIn('Nº 1/5', t0)
+        self.assertIn('via 1 de 2', t0)
+        self.assertIn('Nº 1/5', t1)
+        self.assertIn('via 2 de 2', t1)
+        self.assertIn('Nº 2/5', t2)
+        self.assertIn('ACR_10', t0)
+        self.assertNotIn('Envio: 486', t0)                  # sem a etiqueta original: só SKU e quantidade
+
     def test_pdf_invalido(self):
         with self.assertRaises(etiquetas.PdfInvalido):
             etiquetas.ler(b'isto nao e pdf')
@@ -186,6 +199,12 @@ class TestRotas(unittest.TestCase):
             d = self.c.post('/api/etiquetas/ml', json={'envios': ['48711291192'], 'contas': {'48711291192': 'ML19'}}).get_json()
         self.assertEqual((d['info'][0]['conta'], d['info'][0]['venda'], d['info'][0]['erro']), ('ML19', '2000014000001', ''))
         self.assertEqual(chamadas[0][0], 'Bearer tk-ML19')                  # a conta lida na etiqueta vem primeiro
+
+    def test_rota_conferencia(self):
+        r = self.c.post('/api/etiquetas/conferencia', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'extras': '{}'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, 'application/pdf')
+        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 10)
 
     def test_gerar_com_extras(self):
         extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}

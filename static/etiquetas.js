@@ -1,0 +1,145 @@
+"use strict";
+// Aba Etiquetas UpSeller: anexa o PDF do UpSeller, busca conta/venda no ML (só leitura) e baixa o PDF reformatado.
+const $ = id => document.getElementById(id);
+const el = (tag, props, ...filhos) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) { if (k === 'class') e.className = v; else e[k] = v; }
+  for (const f of filhos) if (f !== null && f !== undefined) e.append(f instanceof Node ? f : String(f));
+  return e;
+};
+const LOTE_ML = 20, CHAVE_HORA = 'exp_etq_hora';
+let AVISO_ML = '', ARQ = null, ETQS = [], EXTRAS = {}, PDF_URL = null, PDF_NOME = '', OCUPADO = false;
+
+function mensagem(texto, tipo){ const m = $('eMsg'); m.textContent = texto || ''; m.hidden = !texto; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
+function progresso(texto, pct){
+  $('eProg').hidden = texto === null; if (texto === null) return;
+  $('eBarra').style.width = Math.max(2, Math.min(100, pct || 0)) + '%'; $('eProgTxt').textContent = texto;
+}
+async function resposta(r){
+  if (r.status === 401) { location.href = '/login'; throw new Error('Sessão expirada'); }
+  let d = null; try { d = await r.json(); } catch(e) {}
+  if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || ('Erro ' + r.status + '. O servidor pode estar acordando; tente de novo em 1 minuto.'));
+  return d;
+}
+async function json(url, corpo){
+  return resposta(await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(corpo)}));
+}
+function formulario(extra){
+  const fd = new FormData(); fd.append('arquivo', ARQ);
+  for (const [k, v] of Object.entries(extra || {})) fd.append(k, v);
+  return fd;
+}
+
+// ---------- hora da coleta (lembrada só neste navegador) ----------
+try { $('eHora').value = localStorage.getItem(CHAVE_HORA) || ''; } catch (e) {}
+$('eHora').onchange = () => { try { localStorage.setItem(CHAVE_HORA, $('eHora').value); } catch (e) {} };
+
+// ---------- arquivo ----------
+function escolher(f){
+  if (!f || OCUPADO) return;
+  if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { mensagem('Escolha o PDF de etiquetas do UpSeller (arquivo .pdf).', 'erro'); return; }
+  ARQ = f; $('eTxt').textContent = '✓ ' + f.name; $('eSoltar').classList.add('ok');
+  processar();
+}
+$('eArq').onchange = e => { escolher(e.target.files[0]); e.target.value = ''; };
+const alvo = $('eSoltar');
+['dragenter', 'dragover'].forEach(ev => alvo.addEventListener(ev, e => { e.preventDefault(); alvo.classList.add('sobre'); }));
+['dragleave', 'drop'].forEach(ev => alvo.addEventListener(ev, e => { e.preventDefault(); alvo.classList.remove('sobre'); }));
+alvo.addEventListener('drop', e => escolher(e.dataTransfer.files[0]));
+
+// ---------- fluxo: ler -> Mercado Livre -> gerar ----------
+async function processar(){
+  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = '';
+  try {
+    progresso('Lendo as etiquetas do PDF…', 5);
+    const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario()}));
+    ETQS = d.etiquetas;
+    desenhar(d.resumo);
+    await buscarMl();
+    await gerar();
+  } catch (e) {
+    progresso(null); mensagem(e.message, 'erro');
+  } finally { OCUPADO = false; }
+}
+
+async function buscarMl(){
+  const envios = [...new Set(ETQS.filter(e => e.envio && (e.plataforma === 'ML' || !e.plataforma)).map(e => e.envio))];
+  if (!envios.length) return;
+  const lotes = []; for (let i = 0; i < envios.length; i += LOTE_ML) lotes.push(envios.slice(i, i + LOTE_ML));
+  const porEnvio = {}, avisos = new Set();
+  let feitos = 0;
+  for (const lote of lotes) {
+    progresso('Buscando conta e nº da venda no Mercado Livre… ' + feitos + ' de ' + envios.length, 10 + 60 * feitos / envios.length);
+    try {
+      const d = await json('/api/etiquetas/ml', {envios: lote});
+      for (const i of d.info) porEnvio[i.envio] = i;
+      (d.avisos || []).forEach(a => avisos.add(a));
+    } catch (e) { avisos.add('Mercado Livre: ' + e.message); break; }
+    feitos += lote.length;
+  }
+  for (const e of ETQS) {
+    const i = porEnvio[e.envio];
+    if (!i) continue;
+    if (i.conta) { e.conta = i.conta; e.plataforma = 'ML'; }
+    if (i.venda) e.pedido = i.venda;
+    e.coleta_dt = i.coleta_dt || '';
+    e.erro_ml = i.erro || '';
+    EXTRAS[e.pagina] = {conta: i.conta || '', pedido: i.venda || '', coleta_dt: i.coleta_dt || ''};
+  }
+  const semConta = ETQS.filter(e => e.envio && e.plataforma === 'ML' && !e.conta).length;
+  desenhar();
+  AVISO_ML = ([...avisos].join(' ') + (semConta ? ' ' + semConta + ' etiqueta(s) do ML ficaram sem a conta e o nº da venda (saem só com o nº do envio).' : '')).trim();
+}
+
+async function gerar(){
+  progresso('Montando o PDF novo…', 80);
+  const r = await fetch('/api/etiquetas/gerar', {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || ''})});
+  if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
+  const blob = await r.blob();
+  const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
+  if (PDF_URL) URL.revokeObjectURL(PDF_URL);
+  PDF_URL = URL.createObjectURL(blob); PDF_NOME = nome ? decodeURIComponent(nome[1]) : 'etiquetas_separacao.pdf';
+  $('eBaixar').disabled = false;
+  baixar();
+  progresso(null);
+  const semSku = ETQS.filter(e => !e.itens.length).length;
+  const txt = 'Pronto: ' + ETQS.length + ' etiqueta(s) no PDF "' + PDF_NOME + '". Se o download não abriu, use "Baixar PDF de novo".';
+  const atencao = (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU no PDF (estão no fim). ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
+  mensagem(atencao + txt, atencao ? '' : 'ok');
+}
+function baixar(){ if (!PDF_URL) return; const a = el('a', {href: PDF_URL, download: PDF_NOME}); document.body.append(a); a.click(); a.remove(); }
+$('eBaixar').onclick = baixar;
+$('eRefazer').onclick = async () => {
+  if (!ARQ || OCUPADO) return;
+  OCUPADO = true; mensagem('');
+  try { await gerar(); } catch (e) { progresso(null); mensagem(e.message, 'erro'); } finally { OCUPADO = false; }
+};
+
+// ---------- tela ----------
+function coletaTexto(e){
+  const dt = e.coleta_dt || '', hora = $('eHora').value;
+  const m = dt.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?/);
+  if (m) return m[3] + '/' + m[2] + ' ' + (hora || m[4] || '');
+  return e.despachar ? e.despachar + (hora ? ' ' + hora : '') : '—';
+}
+function desenhar(resumo){
+  if (resumo) {
+    const c = $('eCartoes'); c.replaceChildren();
+    const card = (n, t, dest) => c.append(el('div', {class: 'card' + (dest ? ' destaque' : '')}, el('b', {}, n), el('span', {}, t)));
+    card(resumo.etiquetas, 'etiquetas');
+    for (const [p, n] of Object.entries(resumo.por_plataforma)) card(n, {ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[p] || 'Outra');
+    card(resumo.varios_produtos, 'com mais de um produto');
+    if (resumo.sem_sku) card(resumo.sem_sku, 'sem SKU no PDF (vão no fim)', true);
+  }
+  const corpo = $('eCorpo'); corpo.replaceChildren();
+  let grupo = null;
+  for (const e of ETQS) {
+    if (e.grupo !== grupo) { grupo = e.grupo; corpo.append(el('tr', {class: 'grupo-linha'}, el('td', {colSpan: 8}, el('b', {}, 'Grupo ' + grupo)))); }
+    const skus = e.itens.length ? el('div', {}, ...e.itens.map(i => el('div', {}, el('b', {}, i.sku), i.variacao ? ' (' + i.variacao + ')' : ''))) : el('span', {class: 'erro'}, 'SKU não veio no PDF');
+    const qtds = el('div', {}, ...e.itens.map(i => el('div', {}, i.qtd > 1 ? el('b', {}, i.qtd) : String(i.qtd))));
+    const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && e.plataforma === 'ML' ? ' · ' + e.conta : '');
+    const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null);
+    corpo.append(el('tr', {}, el('td', {}, el('b', {}, e.seq)), el('td', {}, e.grupo), el('td', {}, skus), el('td', {}, qtds), el('td', {}, plat), el('td', {}, ped), el('td', {}, coletaTexto(e)), el('td', {}, e.pagina + 1)));
+  }
+  $('eResultado').hidden = false;
+}

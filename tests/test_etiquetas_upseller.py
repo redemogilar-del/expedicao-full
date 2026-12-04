@@ -114,18 +114,32 @@ class TestLeitura(unittest.TestCase):
         self.assertIn('Nº 1/5', texto)
         self.assertIn('Envio: 48648402001', texto)          # a etiqueta original continua lá (vetor, não imagem)
 
-    def test_conferencia_2_por_venda_mesma_ordem(self):
-        doc = fitz.open(stream=etiquetas.gerar_conferencia(self.etqs), filetype='pdf')
-        self.assertEqual(doc.page_count, 10)
-        self.assertAlmostEqual(doc[0].rect.width, 100 * MM, places=0)
+    def test_pequena_40x40_2_por_venda_mesma_ordem(self):
+        doc = fitz.open(stream=etiquetas.gerar_pequena(self.etqs, '03/12/2026 22:55'), filetype='pdf')
+        partes = sum(max(1, -(-len(e['itens']) // etiquetas.PEQ_ITENS)) for e in self.etqs)
+        self.assertEqual(doc.page_count, 2 * partes)
+        self.assertAlmostEqual(doc[0].rect.width, 40 * MM, places=0)
+        self.assertAlmostEqual(doc[0].rect.height, 40 * MM, places=0)
         t0, t1, t2 = doc[0].get_text(), doc[1].get_text(), doc[2].get_text()
         self.assertIn('Nº 1/5', t0)
-        self.assertIn('via 1 de 2', t0)
+        self.assertIn('DENTRO', t0)
         self.assertIn('Nº 1/5', t1)
-        self.assertIn('via 2 de 2', t1)
+        self.assertIn('FORA', t1)
         self.assertIn('Nº 2/5', t2)
         self.assertIn('ACR_10', t0)
+        self.assertIn('03/12/2026 22:55', t0)               # data e hora da impressão
         self.assertNotIn('Envio: 486', t0)                  # sem a etiqueta original: só SKU e quantidade
+
+    def test_pequena_venda_com_4_produtos_vira_2_partes(self):
+        e = {'seq': 1, 'conta': 'ML19', 'itens': [{'sku': 'A_%d' % n, 'qtd': n} for n in range(1, 5)]}
+        doc = fitz.open(stream=etiquetas.gerar_pequena([e]), filetype='pdf')
+        self.assertEqual(doc.page_count, 4)
+        self.assertIn('(1/2)', doc[0].get_text())
+        self.assertIn('A_4', doc[2].get_text())
+
+    def test_grande_tem_data_hora_da_impressao(self):
+        doc = fitz.open(stream=etiquetas.gerar(self.pdf, self.etqs, impresso='03/12/2026 22:55'), filetype='pdf')
+        self.assertIn('Impresso em 03/12/2026 22:55', doc[0].get_text())
 
     def test_pdf_invalido(self):
         with self.assertRaises(etiquetas.PdfInvalido):
@@ -200,11 +214,17 @@ class TestRotas(unittest.TestCase):
         self.assertEqual((d['info'][0]['conta'], d['info'][0]['venda'], d['info'][0]['erro']), ('ML19', '2000014000001', ''))
         self.assertEqual(chamadas[0][0], 'Bearer tk-ML19')                  # a conta lida na etiqueta vem primeiro
 
-    def test_rota_conferencia(self):
-        r = self.c.post('/api/etiquetas/conferencia', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'extras': '{}'})
+    def test_rota_pequena_e_nomes_dos_arquivos(self):
+        dados = {'extras': '{}', 'impresso': '03/12/2026 22:55'}
+        r = self.c.post('/api/etiquetas/pequena', data=dict(dados, arquivo=(io.BytesIO(self.pdf), 'etq.pdf')))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.mimetype, 'application/pdf')
-        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 10)
+        self.assertIn('pequena_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
+        self.assertAlmostEqual(fitz.open(stream=r.data, filetype='pdf')[0].rect.width, 40 * MM, places=0)
+        r = self.c.post('/api/etiquetas/gerar', data=dict(dados, arquivo=(io.BytesIO(self.pdf), 'etq.pdf')))
+        self.assertIn('grande_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
+        r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'impresso': 'x/../y'})
+        self.assertRegex(r.headers['Content-Disposition'], r'grande_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}\.pdf')   # inválida: usa a hora do servidor
 
     def test_gerar_com_extras(self):
         extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}
@@ -213,6 +233,7 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(r.mimetype, 'application/pdf')
         doc = fitz.open(stream=r.data, filetype='pdf')
         textos = [doc[i].get_text() for i in range(doc.page_count)]
+        textos = [t.replace('_\n', '_') for t in textos]            # o SKU pode quebrar no _
         vp = next(t for t in textos if 'VP40_15m2' in t and 'Mantatec' in t)
         self.assertIn('ML44', vp)
         self.assertIn('Pedido 2000099', vp)

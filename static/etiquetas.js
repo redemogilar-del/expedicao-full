@@ -93,8 +93,12 @@ async function buscarMl(){
 }
 
 const ARQUIVOS = {envio: {url: null, nome: ''}, conf: {url: null, nome: ''}};
-async function baixarPdf(rota, chave, padrao){
-  const r = await fetch(rota, {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || ''})});
+function agora(){   // data e hora da impressão: a mesma nos dois arquivos
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  return z(d.getDate()) + '/' + z(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+}
+async function baixarPdf(rota, chave, padrao, impresso){
+  const r = await fetch(rota, {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso})});
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
   const blob = await r.blob();
   const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
@@ -104,15 +108,16 @@ async function baixarPdf(rota, chave, padrao){
   baixar(chave);
 }
 async function gerar(){
-  progresso('Montando o PDF das etiquetas de envio…', 75);
-  await baixarPdf('/api/etiquetas/gerar', 'envio', 'etiquetas_separacao.pdf');
+  const impresso = agora();
+  progresso('Montando o PDF das etiquetas grandes (10x15)…', 75);
+  await baixarPdf('/api/etiquetas/gerar', 'envio', 'grande.pdf', impresso);
   $('eBaixar').disabled = false;
-  progresso('Montando o PDF das etiquetas de conferência (2 por venda)…', 90);
-  await baixarPdf('/api/etiquetas/conferencia', 'conf', 'etiquetas_conferencia.pdf');
+  progresso('Montando o PDF das etiquetas pequenas (40x40, 2 por venda)…', 90);
+  await baixarPdf('/api/etiquetas/pequena', 'conf', 'pequena.pdf', impresso);
   $('eBaixarConf').disabled = false;
   progresso(null);
   const semSku = ETQS.filter(e => !e.itens.length).length;
-  const txt = 'Pronto: 2 arquivos. "' + ARQUIVOS.envio.nome + '" (' + ETQS.length + ' etiquetas de envio) e "' + ARQUIVOS.conf.nome + '" (' + (ETQS.length * 2) + ' etiquetas de conferência: 2 por venda, uma dentro e outra fora da embalagem, mesma numeração). Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
+  const txt = 'Pronto: 2 arquivos. "' + ARQUIVOS.envio.nome + '" (' + ETQS.length + ' etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const atencao = (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU no PDF (estão no fim). ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
 }

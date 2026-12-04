@@ -266,8 +266,19 @@ def _fonte(nome):
     return _FONTES[nome]
 
 
+_LARG_1 = {}
+
+
 def _larg(texto, fonte, tam):
-    return _fonte(fonte).text_length(texto, fontsize=tam)
+    """Largura do texto. A largura cresce na mesma proporção da letra: mede uma vez em tamanho 1 e guarda (medir é lento
+    e o ajuste do tamanho mede o mesmo texto centenas de vezes; sem isso o PDF passava do tempo no Render)."""
+    k = (fonte, texto)
+    w = _LARG_1.get(k)
+    if w is None:
+        if len(_LARG_1) > 50000:
+            _LARG_1.clear()
+        w = _LARG_1[k] = _fonte(fonte).text_length(texto, fontsize=1)
+    return w * tam
 
 
 def _pedacos(texto, sku):
@@ -308,7 +319,7 @@ def _cabe(texto, fonte, largura, altura, maximo, minimo=6, max_linhas=4, sku=Fal
     while tam > minimo:
         cortes = []
         linhas = _quebra(texto, fonte, tam, largura, sku, cortes)
-        if len(linhas) <= max_linhas and len(linhas) * tam * 1.08 <= altura and not (sku and cortes):
+        if len(linhas) <= max_linhas and len(linhas) * tam * 1.16 <= altura and not (sku and cortes):
             return tam, linhas
         tam -= 0.5
     return minimo, _quebra(texto, fonte, minimo, largura, sku)[:max_linhas]
@@ -321,21 +332,22 @@ def _escreve(pg, x, y, linhas, fonte, tam, cor=(0, 0, 0), largura=None, centro=F
             dx = (largura - _larg(ln, fonte, tam)) / 2
         y += tam * 0.86
         pg.insert_text((x + dx, y), ln, fontname=fonte, fontsize=tam, color=cor)
-        y += tam * 0.22
+        y += tam * 0.30           # espaço entre linhas: o "_" no fim da linha não encosta na de baixo
     return y
 
 
 def _texto_caixa(pg, rect, texto, fonte, maximo, minimo=6, cor=(0, 0, 0), centro=False, max_linhas=4, sku=False):
     tam, linhas = None, None
-    if sku:          # SKU: melhor numa linha só (ou no menor nº de linhas) enquanto a letra continuar grande
-        for n in range(1, max_linhas):
+    if sku:          # SKU: o nº de linhas (quebrando no _ - / .) que deixa a letra MAIOR; só fica com menos linhas se a
+        for n in range(1, max_linhas + 1):          # letra for quase do mesmo tamanho (até 8% menor)
             t, ls = _cabe(texto, fonte, rect.width, rect.height, maximo, minimo, n, True)
-            if len(ls) <= n and t >= max(minimo, maximo * 0.55) and len(''.join(ls)) >= len(texto.replace(' ', '')) - 1:
+            if len(ls) > n or len(''.join(ls)) < len(texto.replace(' ', '')) - 1:
+                continue
+            if tam is None or t > tam * 1.08:
                 tam, linhas = t, ls
-                break
     if tam is None:
         tam, linhas = _cabe(texto, fonte, rect.width, rect.height, maximo, minimo, max_linhas, sku)
-    alt = len(linhas) * tam * 1.08
+    alt = len(linhas) * tam * 1.16
     return _escreve(pg, rect.x0, rect.y0 + max(0, (rect.height - alt) / 2), linhas, fonte, tam, cor, rect.width, centro)
 
 
@@ -386,18 +398,21 @@ def _qtd(pg, rect, qtd, destaque):
         pg.draw_rect(rect, color=(0, 0, 0), fill=(0, 0, 0), width=0)
         cor = (1, 1, 1)
     else:
-        pg.draw_rect(rect, color=(0, 0, 0), width=2)
+        pg.draw_rect(rect, color=(0, 0, 0), width=2 if rect.height >= 30 else 1)
         cor = (0, 0, 0)
     num = str(qtd)
+    if rect.height < 24:         # caixa miúda (etiqueta 40x40 com vários produtos): só o número
+        _texto_caixa(pg, fitz.Rect(rect.x0 + 1, rect.y0 + 1, rect.x1 - 1, rect.y1 - 1), num, NEGRITO, rect.height * 0.85, 4, cor, centro=True, max_linhas=1)
+        return
     rot = 'unidade' if qtd == 1 else 'unidades'
-    tam_rot = max(6, min(10, rect.height * 0.16))
+    tam_rot = max(4.5 if rect.height < 40 else 6, min(10, rect.height * 0.16))
     area_num = fitz.Rect(rect.x0 + 2, rect.y0 + 2, rect.x1 - 2, rect.y1 - tam_rot * 1.4)
     _texto_caixa(pg, area_num, num, NEGRITO, min(area_num.height * 0.95, 90), 8, cor, centro=True, max_linhas=1)
     _escreve(pg, rect.x0, rect.y1 - tam_rot * 1.35, [rot], FONTE, tam_rot, cor, rect.width, centro=True)
 
 
-def _desenha_lado(pg, e, total, area, sku_max=48, qtd_max=70, linha2=None):
-    """Metade do SKU (ou a etiqueta inteira, na de conferência, com `sku_max`/`qtd_max` maiores e `linha2` própria)."""
+def _desenha_lado(pg, e, total, area, sku_max=64, qtd_max=70, linha2=None, impresso=''):
+    """Metade do SKU da etiqueta grande. `impresso` = data e hora da impressão (terceira linha do cabeçalho)."""
     x0, y0, x1, y1 = area
     larg = x1 - x0
     # topo: conta · pedido  |  nº da etiqueta
@@ -418,8 +433,12 @@ def _desenha_lado(pg, e, total, area, sku_max=48, qtd_max=70, linha2=None):
     pg.insert_text((x1 - tg, y0 + 21), grupo, fontname=NEGRITO, fontsize=8)
     if linha2:
         _texto_caixa(pg, fitz.Rect(x0, y0 + 13, x1 - tg - 6, y0 + 24), texto_legivel(linha2), FONTE, 8.5, 5, max_linhas=1)
-    pg.draw_line((x0, y0 + 27), (x1, y0 + 27), color=(0, 0, 0), width=0.8)
-    corpo = fitz.Rect(x0, y0 + 31, x1, y1)
+    base = 27
+    if impresso:
+        _texto_caixa(pg, fitz.Rect(x0, y0 + 25, x1, y0 + 35), 'Impresso em ' + impresso, FONTE, 8, 5, max_linhas=1)
+        base = 37
+    pg.draw_line((x0, y0 + base), (x1, y0 + base), color=(0, 0, 0), width=0.8)
+    corpo = fitz.Rect(x0, y0 + base + 4, x1, y1)
     itens = e.get('itens') or []
     if not itens:
         _texto_caixa(pg, corpo, 'SKU NÃO VEIO NESTA ETIQUETA. No UpSeller, use a etiqueta personalizada 10x15 nesta logística.', NEGRITO, 18, 8, centro=True, max_linhas=6)
@@ -469,7 +488,7 @@ def _desenha_lado(pg, e, total, area, sku_max=48, qtd_max=70, linha2=None):
         _escreve(pg, corpo.x0, base, ['+ %d produto(s) - veja a etiqueta ao lado' % resto], NEGRITO, 8)
 
 
-def _etiqueta_deitada(dst, src_doc, e, total):
+def _etiqueta_deitada(dst, src_doc, e, total, impresso=''):
     """Monta a etiqueta 150x100 (deitada) numa página do documento temporário."""
     pg = dst.new_page(width=LARG, height=ALT)
     for nome, arq in _ARQ_FONTES.items():
@@ -484,7 +503,7 @@ def _etiqueta_deitada(dst, src_doc, e, total):
     pg.show_pdf_page(destino, src_doc, e['pagina'], clip=rec, keep_proportion=True)
     corte = destino.x1 + 2 * MM
     pg.draw_line((corte, margem), (corte, ALT - margem), color=(0, 0, 0), width=1, dashes='[4 3] 0')
-    _desenha_lado(pg, e, total, (corte + 2.5 * MM, margem + 1, LARG - margem - 1, ALT - margem - 1))
+    _desenha_lado(pg, e, total, (corte + 2.5 * MM, margem + 1, LARG - margem - 1, ALT - margem - 1), impresso=impresso)
     return pg
 
 
@@ -508,8 +527,8 @@ def _finaliza(deitadas, em_pe=True):
         saida.close()
 
 
-def gerar(dados, etqs, em_pe=True):
-    """PDF novo com as etiquetas na ordem de `etqs` (cada uma com `pagina` do PDF original)."""
+def gerar(dados, etqs, em_pe=True, impresso=''):
+    """PDF novo com as etiquetas na ordem de `etqs` (cada uma com `pagina` do PDF original). `impresso` = "dd/mm/aaaa hh:mm"."""
     src = abrir(dados)
     deitadas = fitz.open()
     try:
@@ -517,33 +536,87 @@ def gerar(dados, etqs, em_pe=True):
         for e in etqs:
             if not isinstance(e.get('pagina'), int) or not 0 <= e['pagina'] < src.page_count:
                 raise PdfInvalido('A lista de etiquetas não bate com o PDF. Anexe o arquivo de novo.')
-            _etiqueta_deitada(deitadas, src, e, total)
+            _etiqueta_deitada(deitadas, src, e, total, impresso)
         return _finaliza(deitadas, em_pe)
     finally:
         src.close()
         deitadas.close()
 
 
-VIAS_CONFERENCIA = ('dentro da embalagem', 'fora da embalagem')
+VIAS_CONFERENCIA = ('DENTRO', 'FORA')    # via 1 vai dentro da embalagem, via 2 fora
+PEQ = 40 * MM                            # etiqueta pequena 40x40 mm
+PEQ_ITENS = 3                            # produtos por etiqueta pequena (mais que isso continua numa 2ª, "parte 2/2")
 
 
-def gerar_conferencia(etqs, em_pe=True):
-    """Segundo PDF: 2 etiquetas 10x15 por venda (uma vai dentro da embalagem, outra fora), na mesma ordem e numeração
-    da etiqueta de envio, só com SKU e quantidade ocupando a etiqueta toda. Serve para conferir a devolução."""
-    deitadas = fitz.open()
+def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
+    """Etiqueta 40x40 de conferência de devolução: só SKU e quantidade, o maior possível; em letra miúda o nº da
+    sequência, a conta, dentro/fora, o pedido e a data/hora da impressão."""
+    m = 1.5 * MM
+    x0, y0, x1, y1 = m, m, PEQ - m, PEQ - m
+    larg = x1 - x0
+    # cabeçalho: Nº x/N (+ parte)   ML19   DENTRO
+    seq = 'Nº %d/%d' % (e.get('seq', 0), total) + (' (%d/%d)' % (parte, partes) if partes > 1 else '')
+    pg.insert_text((x0, y0 + 6), seq, fontname=NEGRITO, fontsize=6.5)
+    onde = VIAS_CONFERENCIA[via - 1]
+    tw = _larg(onde, NEGRITO, 6.5)
+    pg.draw_rect(fitz.Rect(x1 - tw - 3, y0, x1, y0 + 7.8), color=(0, 0, 0), fill=(0, 0, 0), width=0)
+    pg.insert_text((x1 - tw - 1.5, y0 + 6.2), onde, fontname=NEGRITO, fontsize=6.5, color=(1, 1, 1))
+    conta = e.get('conta') or ({'ML': 'ML'}.get(e.get('plataforma'), '') or '?')
+    x_conta = x0 + _larg(seq, NEGRITO, 6.5) + 3
+    _texto_caixa(pg, fitz.Rect(x_conta, y0, x1 - tw - 5, y0 + 8), conta, NEGRITO, 6.5, 4, max_linhas=1)
+    # rodapé: pedido · impresso
+    ped = e.get('pedido') or (('Envio ' + e['envio']) if e.get('envio') else '')
+    rod = ' · '.join(x for x in (('Pedido ' + ped) if ped and not ped.startswith('Envio') else ped, impresso) if x)
+    if rod:
+        _texto_caixa(pg, fitz.Rect(x0, y1 - 6.5, x1, y1), texto_legivel(rod), FONTE, 5.5, 3.5, centro=True, max_linhas=1)
+    pg.draw_line((x0, y0 + 9), (x1, y0 + 9), color=(0, 0, 0), width=0.6)
+    pg.draw_line((x0, y1 - 7.5), (x1, y1 - 7.5), color=(0, 0, 0), width=0.6)
+    corpo = fitz.Rect(x0, y0 + 10.5, x1, y1 - 9)
+    if not itens:
+        _texto_caixa(pg, corpo, 'SKU NÃO VEIO NA ETIQUETA DO UPSELLER', NEGRITO, 16, 5, centro=True, max_linhas=4)
+        return
+    if len(itens) == 1:
+        it = itens[0]
+        alt_q = corpo.height * 0.36
+        area_sku = fitz.Rect(corpo.x0, corpo.y0, corpo.x1, corpo.y1 - alt_q - 2)
+        _texto_caixa(pg, area_sku, it['sku'], NEGRITO, 40, 5, centro=True, max_linhas=3, sku=True)
+        q = fitz.Rect(corpo.x0 + larg / 2 - alt_q * 0.8, corpo.y1 - alt_q, corpo.x0 + larg / 2 + alt_q * 0.8, corpo.y1)
+        _qtd(pg, q, it['qtd'], it['qtd'] > 1)
+        return
+    h = corpo.height / len(itens)
+    for n, it in enumerate(itens):
+        r = fitz.Rect(corpo.x0, corpo.y0 + n * h, corpo.x1, corpo.y0 + (n + 1) * h)
+        if n:
+            pg.draw_line((r.x0, r.y0), (r.x1, r.y0), color=(0, 0, 0), width=0.8, dashes='[2 1.5] 0')
+        lq = min(h - 2, 30) * 1.15
+        q = fitz.Rect(r.x1 - lq, r.y0 + 1, r.x1, r.y1 - 1)
+        _qtd(pg, q, it['qtd'], it['qtd'] > 1)
+        _texto_caixa(pg, fitz.Rect(r.x0, r.y0 + 1, q.x0 - 2, r.y1 - 1), it['sku'], NEGRITO, 22, 4, max_linhas=2, sku=True)
+
+
+def gerar_pequena(etqs, impresso=''):
+    """PDF de etiquetas 40x40 mm para conferir devoluções: 2 por venda (DENTRO e FORA da embalagem), na mesma ordem
+    e numeração "Nº x/N" da etiqueta grande, só SKU e quantidade. Venda com mais de 3 produtos continua em outra
+    etiqueta ("parte 2/2"), também em 2 vias."""
+    doc = fitz.open()
     try:
         total = len(etqs)
-        margem = 3 * MM
         for e in etqs:
-            for via, onde in enumerate(VIAS_CONFERENCIA, 1):
-                pg = deitadas.new_page(width=LARG, height=ALT)
-                for nome, arq in _ARQ_FONTES.items():
-                    pg.insert_font(fontname=nome, fontfile=_os.path.join(_PASTA_FONTES, arq))
-                _desenha_lado(pg, e, total, (margem, margem, LARG - margem, ALT - margem), sku_max=110, qtd_max=120,
-                              linha2='Conferência de devolução · via %d de 2 · %s' % (via, onde))
-        return _finaliza(deitadas, em_pe)
+            itens = e.get('itens') or []
+            blocos = [itens[i:i + PEQ_ITENS] for i in range(0, len(itens), PEQ_ITENS)] or [[]]
+            for parte, bloco in enumerate(blocos, 1):
+                for via in (1, 2):
+                    pg = doc.new_page(width=PEQ, height=PEQ)
+                    for nome, arq in _ARQ_FONTES.items():
+                        pg.insert_font(fontname=nome, fontfile=_os.path.join(_PASTA_FONTES, arq))
+                    _desenha_pequena(pg, e, total, via, bloco, parte, len(blocos), impresso)
+        try:
+            doc.subset_fonts()
+        except Exception:
+            pass
+        return doc.tobytes(garbage=3, deflate=True)
     finally:
-        deitadas.close()
+        doc.close()
 
 
 # ---------------------------------------------------------------- Mercado Livre (somente leitura)

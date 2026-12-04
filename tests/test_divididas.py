@@ -198,3 +198,23 @@ class TestRotas(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRaioX(unittest.TestCase):
+    def test_raio_x_tira_dados_pessoais_e_segue_o_envio(self):
+        def ml(tk, caminho, params=None):
+            if caminho == '/orders/2000019286041242':
+                return {'id': 2000019286041242, 'status': 'cancelled', 'pack_id': None, 'shipping': {'id': 111}, 'buyer': {'id': 5, 'nickname': 'FULANO', 'first_name': 'Ana'}}
+            if caminho == '/shipments/111':
+                return {'id': 111, 'order_id': 2000019286041242, 'status': 'delivered', 'receiver_address': {'street_name': 'Rua X'}}
+            if caminho == '/shipments/222':
+                return {'id': 222, 'order_id': 999, 'status': 'delivered'}
+            if caminho == '/orders/999':
+                return {'id': 999, 'status': 'paid'}
+            raise RuntimeError('HTTP 404')
+        with mock.patch.object(fontes, 'token', lambda c: 't'), mock.patch.object(fontes, '_ml', ml):
+            r = fontes.raio_x('ML19', '2000019286041242', '222')
+        q = r['consultas']
+        self.assertEqual(q['/orders/2000019286041242']['dados']['buyer'], {'id': 5})
+        self.assertNotIn('receiver_address', q['/shipments/111']['dados'])
+        self.assertTrue(q['/orders/999']['ok']); self.assertFalse(q['/packs/2000019286041242']['ok'])

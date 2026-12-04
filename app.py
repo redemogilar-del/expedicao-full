@@ -1823,3 +1823,18 @@ def api_vendas_divididas_avisar():
         return jsonify(ok=True, somente_leitura=False, resultados=resultados, enviados=sum(r['status'] == 'OK' for r in resultados))
     except Exception as exc:
         return _erro_fonte(exc)
+
+
+@app.post('/api/vendas/raio-x')
+def api_vendas_raio_x():
+    """SOMENTE LEITURA: mostra como o ML guarda um pedido/envio (sem dados pessoais), para investigar vendas divididas."""
+    try:
+        c = request.get_json(silent=True) or {}
+        conta, pedido, envio = c.get('conta'), str(c.get('pedido') or '').strip(), str(c.get('envio') or '').strip()
+        if conta not in fontes.CONTAS:
+            raise envios.ArquivoInvalido('Escolha a conta do Mercado Livre (ML19 ou ML44).')
+        if (pedido and not (pedido.isdigit() and len(pedido) <= 20)) or (envio and not (envio.isdigit() and len(envio) <= 20)) or not (pedido or envio):
+            raise envios.ArquivoInvalido('Informe o número do pedido e/ou do envio (só números).')
+        return jsonify(ok=True, somente_leitura=True, **fontes.raio_x(conta, pedido, envio))
+    except Exception as exc:
+        return _erro_fonte(exc)

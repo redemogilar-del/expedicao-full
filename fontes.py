@@ -879,3 +879,60 @@ def pedidos_por_numero(conta_dica, numeros):
             it['pedido_upseller'] = next((x[0] for x in lista if str(x[3].get('id')) == it['pedido']), '')
             itens.append(it)
     return {'itens': itens, 'ignorados': ignorados}
+
+
+# ---------------------------------------------------------------- raio-x (investigação, só leitura)
+_PRIVADO = re.compile(r'address|phone|email|name|nickname|identification|billing|doc_|street|zip|comment|latitude|longitude|receiver|first|last|cpf|cnpj|tax', re.I)
+
+
+def _limpo(v, nivel=0):
+    """Tira dados pessoais (endereço, nome, telefone, documento) do que o ML devolveu."""
+    if nivel > 8:
+        return '…'
+    if isinstance(v, dict):
+        return {k: _limpo(x, nivel + 1) for k, x in v.items() if not _PRIVADO.search(str(k))}
+    if isinstance(v, list):
+        return [_limpo(x, nivel + 1) for x in v[:30]]
+    return v
+
+
+def raio_x(conta, pedido='', envio=''):
+    """O que o ML guarda de um pedido e de um envio (pedido, carrinho, envios, itens do envio), sem dados pessoais.
+    Só leitura: serve para entender como o ML registra a venda dividida em pacotes."""
+    tk = token(conta)
+    saida = {'conta': conta, 'consultas': {}}
+
+    def ler(caminho, params=None):
+        if caminho in saida['consultas']:
+            return saida['consultas'][caminho].get('dados')
+        try:
+            d = _ml(tk, caminho, params)
+            saida['consultas'][caminho] = {'ok': True, 'dados': _limpo(d)}
+            return d
+        except RuntimeError as exc:
+            saida['consultas'][caminho] = {'ok': False, 'erro': str(exc)[:160]}
+            return None
+
+    envios = []
+    if envio:
+        envios.append(str(envio))
+    if pedido:
+        p = ler('/orders/%s' % pedido) or {}
+        if isinstance(p, dict):
+            if (p.get('shipping') or {}).get('id'):
+                envios.append(str(p['shipping']['id']))
+            if p.get('pack_id'):
+                pk = ler('/packs/%s' % p['pack_id']) or {}
+                if isinstance(pk, dict) and (pk.get('shipment') or {}).get('id'):
+                    envios.append(str(pk['shipment']['id']))
+        ler('/packs/%s' % pedido)                                   # o número pode ser do carrinho
+        ler('/shipments/search', {'order_id': pedido})
+        ler('/orders/%s/shipments' % pedido)
+    for sid in list(dict.fromkeys(envios))[:6]:
+        sh = ler('/shipments/%s' % sid) or {}
+        ler('/shipments/%s/items' % sid)
+        if isinstance(sh, dict):
+            oid = str(sh.get('order_id') or '')
+            if oid and oid != str(pedido):
+                ler('/orders/%s' % oid)
+    return saida

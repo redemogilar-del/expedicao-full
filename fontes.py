@@ -228,6 +228,39 @@ def _ml(tk, caminho, params=None):
     raise RuntimeError(str(ultimo))
 
 
+_MULTI_403 = [None]         # quando o ML recusou (403) a leitura em lote /items?ids=…; por um tempo lemos um a um
+MULTI_403_PAUSA_S = 600
+
+
+def lote_bloqueado():
+    """True enquanto a leitura em lote está recusada (403) e os anúncios são lidos um a um (mais devagar)."""
+    return _MULTI_403[0] is not None and time.monotonic() - _MULTI_403[0] <= MULTI_403_PAUSA_S
+
+
+def itens_lote(tk, ids, attributes=None):
+    """Lê até 20 anúncios no formato da leitura em lote do ML ([{code, body}]).
+
+    Em 12/2026 o Mercado Livre passou a responder 403 no `/items?ids=…` para esta aplicação, enquanto `/items/{id}`
+    continua funcionando. Se o lote for recusado com 403, lê cada anúncio sozinho e devolve no mesmo formato
+    (o corpo vem completo: tem todos os campos de `attributes`). Por 10 minutos nem tenta o lote de novo."""
+    ids = [str(i) for i in ids]
+    if not lote_bloqueado():
+        params = {'ids': ','.join(ids)}
+        if attributes:
+            params['attributes'] = attributes
+        try:
+            return _ml(tk, '/items', params)
+        except RuntimeError as exc:
+            if not re.search(r'(^|\D)403(\D|$)', str(exc)):
+                raise
+            _MULTI_403[0] = time.monotonic()
+    saida = []
+    for i in ids:
+        corpo = _ml(tk, '/items/' + i)
+        saida.append({'code': 200, 'body': corpo} if isinstance(corpo, dict) and str(corpo.get('id')) == i else {'code': 404, 'body': None})
+    return saida
+
+
 def _vendedor(conta, tk):
     with _LOCK:
         if conta in _VENDEDOR:
@@ -370,7 +403,7 @@ def itens_info(conta, ids):
         return {}
     tk = token(conta)
     try:
-        dados = _ml(tk, '/items', {'ids': ','.join(ids), 'attributes': 'id,status,price,available_quantity,seller_custom_field,shipping,permalink'})
+        dados = itens_lote(tk, ids, 'id,status,price,available_quantity,seller_custom_field,shipping,permalink')
     except RuntimeError as exc:
         raise FonteIndisponivel('Não consegui ler os anúncios do Mercado Livre agora (%s). Tente de novo.' % str(exc)[:80])
     saida = {}
@@ -666,7 +699,7 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
     mlbs = [m for m in mlbs if _MLB.match(m)]
     for i in range(0, len(mlbs), 20):              # preço atual dos anúncios (só para mostrar na tela; falha não vira zero)
         try:
-            for x in _ml(tk, '/items', {'ids': ','.join(mlbs[i:i + 20]), 'attributes': 'id,price'}) or []:
+            for x in itens_lote(tk, mlbs[i:i + 20], 'id,price') or []:
                 corpo = x.get('body') if isinstance(x, dict) else None
                 if isinstance(corpo, dict) and _numero(corpo.get('price')) is not None:
                     precos_ml[str(corpo.get('id'))] = round(_numero(corpo['price']), 2)

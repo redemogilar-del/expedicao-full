@@ -201,5 +201,43 @@ class TestPedidos(unittest.TestCase):
         self.assertNotIn('MLB222222222', r)
 
 
+class TestItensLote(unittest.TestCase):
+    def setUp(self):
+        fontes._MULTI_403[0] = None
+
+    def tearDown(self):
+        fontes._MULTI_403[0] = None
+
+    def test_lote_normal_usa_ids(self):
+        chamadas = []
+        def ml(tk, caminho, params=None):
+            chamadas.append((caminho, params))
+            return [{'code': 200, 'body': {'id': 'MLB1'}}]
+        with mock.patch.object(fontes, '_ml', ml):
+            r = fontes.itens_lote('t', ['MLB1'], 'id,title')
+        self.assertEqual(chamadas, [('/items', {'ids': 'MLB1', 'attributes': 'id,title'})]); self.assertEqual(r[0]['body']['id'], 'MLB1')
+
+    def test_403_no_lote_le_um_a_um_e_lembra(self):
+        chamadas = []
+        def ml(tk, caminho, params=None):
+            chamadas.append(caminho)
+            if caminho == '/items':
+                raise RuntimeError('403 Client Error: Forbidden for url: https://api.mercadolibre.com/items?ids=MLB3')
+            return {'id': caminho.split('/')[-1], 'title': 'x'}
+        with mock.patch.object(fontes, '_ml', ml):
+            r = fontes.itens_lote('t', ['MLB1', 'MLB2'], 'id,title')
+            self.assertEqual([x['code'] for x in r], [200, 200]); self.assertEqual([x['body']['id'] for x in r], ['MLB1', 'MLB2'])
+            fontes.itens_lote('t', ['MLB3'], 'id')            # nos próximos 10 minutos nem tenta o lote
+        self.assertEqual(chamadas, ['/items', '/items/MLB1', '/items/MLB2', '/items/MLB3'])
+
+    def test_outro_erro_continua_erro(self):
+        def ml(tk, caminho, params=None):
+            raise RuntimeError('HTTP 500')
+        with mock.patch.object(fontes, '_ml', ml):
+            with self.assertRaises(RuntimeError):
+                fontes.itens_lote('t', ['MLB1'])
+        self.assertIsNone(fontes._MULTI_403[0])
+
+
 if __name__ == '__main__':
     unittest.main()

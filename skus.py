@@ -422,7 +422,7 @@ def varrer(conta, regra, scroll_id=None):
 
     def ler(grupo):
         try:
-            return fontes._ml(tk, '/items', {'ids': ','.join(grupo), 'attributes': CAMPOS_ITEM})
+            return fontes.itens_lote(tk, grupo, CAMPOS_ITEM)
         except RuntimeError as exc:
             raise fontes.FonteIndisponivel('Não consegui ler os anúncios agora (%s). Tente de novo.' % str(exc)[:80])
 
@@ -430,7 +430,8 @@ def varrer(conta, regra, scroll_id=None):
 
     def andar(f, leitores):
         paginas = 0
-        while not f['f'] and paginas < PAGINAS_POR_PASSO and (paginas == 0 or time.monotonic() - inicio < ORCAMENTO_PASSO_S):
+        limite = 2 if fontes.lote_bloqueado() else PAGINAS_POR_PASSO     # lendo um a um (lote recusado): passos menores, cabem nos 60 s
+        while not f['f'] and paginas < limite and (paginas == 0 or time.monotonic() - inicio < ORCAMENTO_PASSO_S):
             params = {'search_type': 'scan', 'limit': LOTE_VARREDURA}
             if f['st']:
                 params['status'] = f['st']
@@ -517,7 +518,7 @@ def diagnosticar(conta, mlb):
         raise Bloqueio('Anúncio não pertence à conta.')
     varredura = None
     try:
-        lista = fontes._ml(tk, '/items', {'ids': mlb, 'attributes': CAMPOS_ITEM})
+        lista = fontes.itens_lote(tk, [mlb], CAMPOS_ITEM)
         varredura = (lista[0].get('body') if lista and isinstance(lista[0], dict) else None)
     except (RuntimeError, ValueError):
         pass

@@ -96,7 +96,7 @@ def _itens(tk, ids):
 
     def ler(grupo):
         try:
-            return fontes._ml(tk, '/items', {'ids': ','.join(grupo), 'attributes': _CAMPOS})
+            return fontes.itens_lote(tk, grupo, _CAMPOS)
         except (RuntimeError, ValueError):
             return None
 

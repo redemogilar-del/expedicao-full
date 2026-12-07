@@ -795,6 +795,28 @@ def etiquetas_registrar(registros):
     return {'gravados': int(dados.get('gravados') or 0), 'atualizados': int(dados.get('atualizados') or 0)}
 
 
+_FALTA_GERADAS = ('A planilha ainda não tem o registro das etiquetas geradas (arquivo apps_script/etiquetas_geradas.gs). '
+                  'Falta colar no Apps Script e publicar uma Nova versão. Sem isso as etiquetas não são geradas.')
+
+
+def etiquetas_geradas_consultar(itens):
+    """Quais etiquetas (`itens` = [{pedido, envio, upseller}]) já foram geradas antes, pela aba 'Etiquetas geradas'.
+    Devolve {posição: {primeira, ultima, vezes, autorizado_por, motivo}}; quem nunca foi gerada não aparece. Só leitura."""
+    dados = _sheets_post({'acao': 'etiquetas_geradas_consultar', 'itens': itens}, espera=45, falta=_FALTA_GERADAS)
+    saida = {}
+    for k, v in (dados.get('achados') or {}).items():
+        if isinstance(v, dict) and str(k).isdigit() and int(k) < len(itens):
+            saida[int(k)] = {c: str(v.get(c) if v.get(c) is not None else '')[:120] for c in ('primeira', 'ultima', 'autorizado_por', 'motivo')}
+            saida[int(k)]['vezes'] = int(_numero(v.get('vezes')) or 1)
+    return saida
+
+
+def etiquetas_geradas_registrar(registros):
+    """Anota na aba 'Etiquetas geradas' cada etiqueta do arquivo gerado (GERADA ou REIMPRESSAO com quem autorizou e o motivo)."""
+    dados = _sheets_post({'acao': 'etiquetas_geradas_registrar', 'registros': registros}, espera=45, falta=_FALTA_GERADAS)
+    return {'gravados': int(dados.get('gravados') or 0)}
+
+
 MOTIVOS_PAUSA = {'FALTA_ESTOQUE': 'Falta de estoque', 'DESCONTINUADO': 'Produto descontinuado'}
 _FALTA_PAUSAS = 'A planilha ainda não tem o trecho das pausas por SKU (V30 do Apps Script, ou o arquivo apps_script/pausas_sku.gs). Falta colocar no Apps Script.'
 

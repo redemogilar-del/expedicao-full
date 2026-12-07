@@ -246,6 +246,7 @@ def api_etiquetas_ml():
         return _erro_etiquetas(exc)
 
 
+MIN_AUTORIZA_NOME, MIN_AUTORIZA_MOTIVO = 2, 3
 _RE_IMPRESSO = re.compile(r'^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$')
 
 
@@ -263,6 +264,14 @@ def _form_etiquetas():
     if not _RE_IMPRESSO.match(impresso):
         impresso = datetime.now(FUSO).strftime('%d/%m/%Y %H:%M')
     etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), extras, (request.form.get('hora') or '').strip())
+    try:
+        pular = {int(x) for x in json.loads(request.form.get('pular') or '[]')}
+    except (ValueError, TypeError):
+        pular = set()
+    if pular:      # "Gerar só as novas": tira as que já foram geradas e renumera a sequência (Nº x/N)
+        etqs = etiquetas.ordenar([e for e in etqs if e['pagina'] not in pular])
+        if not etqs:
+            raise envios.ArquivoInvalido('Todas as etiquetas deste PDF já foram geradas antes. Para gerar de novo, peça a autorização.')
     return dados, etqs, impresso
 
 
@@ -286,12 +295,45 @@ def api_etiquetas_pequena():
 
 @app.post('/api/etiquetas/gerar')
 def api_etiquetas_gerar():
-    """Devolve o PDF novo (10x15): metade etiqueta original, metade SKU grande; em ordem de SKU. Nada é gravado."""
+    """Devolve o PDF novo (10x15): metade etiqueta original, metade SKU grande; em ordem de SKU.
+
+    Antes, consulta na planilha (aba 'Etiquetas geradas') se alguma etiqueta já foi gerada. Se foi, só gera com
+    `autorizado_por` + `motivo` (senão responde 409 com a lista das repetidas). Depois de montar o PDF anota cada
+    etiqueta na planilha; se a planilha falhar, o PDF não é entregue (nada sai sem registro). Nada muda no ML/UpSeller."""
     try:
         dados, etqs, impresso = _form_etiquetas()
+        quem = ' '.join((request.form.get('autorizado_por') or '').split())[:80]
+        motivo = ' '.join((request.form.get('motivo') or '').split())[:300]
+        chaves = [{'pedido': e.get('pedido') or '', 'envio': e.get('envio') or '', 'upseller': e.get('upseller') or ''} for e in etqs]
+        consultar = [i for i, k in enumerate(chaves) if any(k.values())]
+        achados = fontes.etiquetas_geradas_consultar([chaves[i] for i in consultar]) if consultar else {}
+        repetidas = {consultar[i]: v for i, v in achados.items()}
+        if repetidas and (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO):
+            lista = [dict(v, pagina=etqs[i]['pagina'], seq=etqs[i].get('seq'), pedido=etqs[i].get('pedido') or '', envio=etqs[i].get('envio') or '',
+                          conta=etqs[i].get('conta') or '', skus=', '.join(x['sku'] for x in etqs[i].get('itens') or []))
+                     for i, v in sorted(repetidas.items())]
+            erro = ('%d de %d etiqueta(s) já foram geradas antes. Para gerar de novo, escreva quem autoriza e o motivo, '
+                    'ou gere só as novas.' % (len(lista), len(etqs)))
+            if repetidas and (quem or motivo):
+                erro = 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).'
+            return jsonify(ok=False, error=erro, repetidas=lista, total=len(etqs)), 409
         pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1', impresso=impresso)
-        log.info('ETIQUETAS geradas: %d', len(etqs))
-        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo('grande', impresso))
+        nome = _nome_arquivo('grande', impresso)
+        regs = []
+        for i, e in enumerate(etqs):
+            if not any(chaves[i].values()):
+                continue
+            reimp = i in repetidas
+            regs.append(dict(chaves[i], tipo='REIMPRESSAO' if reimp else 'GERADA', conta=e.get('conta') or '', plataforma=e.get('plataforma') or '',
+                             skus=', '.join('%s x%s' % (x['sku'], x['qtd']) for x in e.get('itens') or [])[:300], arquivo=nome,
+                             autorizado_por=quem if reimp else '', motivo=motivo if reimp else ''))
+        if regs:
+            fontes.etiquetas_geradas_registrar(regs)
+        log.info('ETIQUETAS geradas: %d (reimpressas com autorização: %d%s)', len(etqs), len(repetidas), ', por ' + quem if repetidas else '')
+        resp = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
+        resp.headers['X-Etiquetas-Reimpressas'] = str(len(repetidas))
+        resp.headers['X-Etiquetas-Sem-Registro'] = str(len(etqs) - len(regs))
+        return resp
     except Exception as exc:
         return _erro_etiquetas(exc)
 

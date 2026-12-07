@@ -9,6 +9,7 @@ const el = (tag, props, ...filhos) => {
 };
 const LOTE_ML = 20, CHAVE_HORA = 'exp_etq_hora';
 let AVISO_ML = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
+let AUT = null, PULAR = [];     // autorização de reimpressão (nome + motivo) ou páginas a pular ("só as novas"); valem para UMA geração
 
 function mensagem(texto, tipo){ const m = $('eMsg'); m.textContent = texto || ''; m.hidden = !texto; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
 function progresso(texto, pct){
@@ -49,7 +50,7 @@ alvo.addEventListener('drop', e => escolher(e.dataTransfer.files[0]));
 
 // ---------- fluxo: ler -> Mercado Livre -> gerar ----------
 async function processar(){
-  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = '';
+  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = ''; AUT = null; PULAR = []; $('eAut').hidden = true;
   try {
     progresso('Lendo as etiquetas do PDF…', 5);
     const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario()}));
@@ -97,9 +98,14 @@ function agora(){   // data e hora da impressão: a mesma nos dois arquivos
   const d = new Date(), z = n => String(n).padStart(2, '0');
   return z(d.getDate()) + '/' + z(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
 }
+class JaGeradas extends Error { constructor(d){ super(d.error); this.dados = d; } }
 async function baixarPdf(rota, chave, padrao, impresso){
-  const r = await fetch(rota, {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso})});
+  const campos = {extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso, pular: JSON.stringify(PULAR)};
+  if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; }
+  const r = await fetch(rota, {method: 'POST', body: formulario(campos)});
+  if (r.status === 409) { let d = null; try { d = await r.json(); } catch (e) {} if (d && d.repetidas) throw new JaGeradas(d); }
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
+  if (chave === 'envio') REIMPRESSAS = Number(r.headers.get('X-Etiquetas-Reimpressas') || 0);
   const blob = await r.blob();
   const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
   const a = ARQUIVOS[chave];
@@ -107,17 +113,27 @@ async function baixarPdf(rota, chave, padrao, impresso){
   a.url = URL.createObjectURL(blob); a.nome = nome ? decodeURIComponent(nome[1]) : padrao;
   baixar(chave);
 }
+let REIMPRESSAS = 0;
 async function gerar(){
   const impresso = agora();
-  progresso('Montando o PDF das etiquetas grandes (10x15)…', 75);
-  await baixarPdf('/api/etiquetas/gerar', 'envio', 'grande.pdf', impresso);
+  $('eAut').hidden = true;
+  progresso('Conferindo na planilha se alguma etiqueta já foi gerada e montando o PDF (10x15)…', 75);
+  try {
+    await baixarPdf('/api/etiquetas/gerar', 'envio', 'grande.pdf', impresso);
+  } catch (e) {
+    if (!(e instanceof JaGeradas)) throw e;
+    progresso(null); pedirAutorizacao(e.dados); return;
+  }
   $('eBaixar').disabled = false;
   progresso('Montando o PDF das etiquetas pequenas (40x40, 2 por venda)…', 90);
   await baixarPdf('/api/etiquetas/pequena', 'conf', 'pequena.pdf', impresso);
   $('eBaixarConf').disabled = false;
   progresso(null);
-  const semSku = ETQS.filter(e => !e.itens.length).length;
-  const txt = 'Pronto: 2 arquivos. "' + ARQUIVOS.envio.nome + '" (' + ETQS.length + ' etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
+  const semSku = ETQS.filter(e => !e.itens.length).length, qtd = ETQS.length - PULAR.length;
+  const extra = (PULAR.length ? ' ' + PULAR.length + ' etiqueta(s) já geradas antes ficaram de fora.' : '') +
+    (REIMPRESSAS ? ' ' + REIMPRESSAS + ' reimpressa(s) com autorização de ' + AUT.nome + ' (anotado na planilha).' : '');
+  AUT = null; PULAR = [];           // a próxima geração confere de novo
+  const txt = 'Pronto: 2 arquivos, anotados na planilha (aba Etiquetas geradas).' + extra + ' "' + ARQUIVOS.envio.nome + '" (' + qtd + ' etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const atencao = (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU no PDF (estão no fim). ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
 }
@@ -125,11 +141,45 @@ function baixar(chave){ const f = ARQUIVOS[chave]; if (!f || !f.url) return; con
 $('eBaixar').onclick = () => baixar('envio');
 $('eBaixarConf').onclick = () => baixar('conf');
 
-$('eRefazer').onclick = async () => {
-  if (!ARQ || OCUPADO) return;
+$('eRefazer').onclick = () => { if (ARQ && !OCUPADO) { AUT = null; PULAR = []; gerarDeNovo(); } };
+
+// ---------- etiqueta já gerada antes: autorização (nome + motivo) ou só as novas ----------
+function pedirAutorizacao(d){
+  const corpo = $('eAutCorpo'); corpo.replaceChildren();
+  for (const x of d.repetidas) {
+    const antes = x.vezes > 1 ? x.vezes + ' vezes, a última em ' + x.ultima : x.ultima;
+    const quem = x.autorizado_por ? el('div', {class: 'suave pequeno'}, 'autorizado por ' + x.autorizado_por + (x.motivo ? ': ' + x.motivo : '')) : null;
+    corpo.append(el('tr', {}, el('td', {}, el('b', {}, x.seq)), el('td', {}, x.skus || '—'), el('td', {}, (x.conta ? x.conta + ' · ' : '') + (x.pedido || ('envio ' + x.envio))),
+      el('td', {}, antes, quem), el('td', {}, x.pagina + 1)));
+  }
+  const novas = d.total - d.repetidas.length;
+  $('eAutTxt').textContent = d.repetidas.length + ' de ' + d.total + ' etiqueta(s) deste PDF já foram geradas antes (veja abaixo). Para gerar de novo é preciso autorização: escreva o nome de quem autoriza e o motivo. Os dois ficam anotados na planilha.';
+  $('eSoNovas').disabled = novas < 1;
+  $('eSoNovas').textContent = novas < 1 ? 'Não há etiquetas novas' : 'Gerar só as ' + novas + ' novas';
+  $('eSoNovas').dataset.pular = JSON.stringify(d.repetidas.map(x => x.pagina));
+  $('eAutErro').hidden = true;
+  $('eAut').hidden = false;
+  mensagem('Atenção: há etiquetas que já foram geradas antes. Nada foi baixado ainda.', 'erro');
+  $('eAut').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+async function gerarDeNovo(){
   OCUPADO = true; mensagem('');
   try { await gerar(); } catch (e) { progresso(null); mensagem(e.message, 'erro'); } finally { OCUPADO = false; }
+}
+$('eAutorizar').onclick = () => {
+  if (OCUPADO) return;
+  const nome = $('eAutNome').value.trim(), motivo = $('eAutMotivo').value.trim();
+  if (nome.length < 2 || motivo.length < 3) { $('eAutErro').textContent = 'Escreva o nome de quem autoriza e o motivo da reimpressão.'; $('eAutErro').hidden = false; return; }
+  AUT = {nome, motivo}; PULAR = [];
+  $('eAutMotivo').value = '';
+  gerarDeNovo();
 };
+$('eSoNovas').onclick = () => {
+  if (OCUPADO) return;
+  AUT = null; PULAR = JSON.parse($('eSoNovas').dataset.pular || '[]');
+  gerarDeNovo();
+};
+$('eAutCancelar').onclick = () => { $('eAut').hidden = true; mensagem('Nada foi gerado.'); };
 
 // ---------- tela ----------
 function coletaTexto(e){

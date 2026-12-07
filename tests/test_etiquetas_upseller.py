@@ -159,12 +159,40 @@ class Resp:
         return self.dados
 
 
+class PlanilhaGeradas:
+    """Aba 'Etiquetas geradas' simulada (mesma regra do apps_script/etiquetas_geradas.gs: casa por pedido, envio ou nº UpSeller)."""
+    def __init__(self):
+        self.linhas = []
+
+    @staticmethod
+    def _chaves(x):
+        return {p + str(x.get(c) or '') for p, c in (('P:', 'pedido'), ('E:', 'envio'), ('U:', 'upseller')) if x.get(c)}
+
+    def consultar(self, itens):
+        saida = {}
+        for i, x in enumerate(itens):
+            vistos = [r for r in self.linhas if self._chaves(r) & self._chaves(x)]
+            if vistos:
+                saida[i] = {'primeira': '01/12/2026 10:00:00', 'ultima': '01/12/2026 10:00:00', 'vezes': len(vistos),
+                            'autorizado_por': vistos[-1]['autorizado_por'], 'motivo': vistos[-1]['motivo']}
+        return saida
+
+    def registrar(self, regs):
+        self.linhas.extend(regs)
+        return {'gravados': len(regs)}
+
+
 class TestRotas(unittest.TestCase):
     def setUp(self):
         app_mod.app.config['TESTING'] = True
         self.c = app_mod.app.test_client()
         self.assertEqual(self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'}).status_code, 302)
         self.pdf = pdf_upseller(CASOS)
+        self.planilha = PlanilhaGeradas()
+        for nome in ('etiquetas_geradas_consultar', 'etiquetas_geradas_registrar'):
+            p = mock.patch.object(fontes, nome, side_effect=getattr(self.planilha, nome.rsplit('_', 1)[1]))
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_pagina_no_menu(self):
         html = self.c.get('/etiquetas').get_data(as_text=True)
@@ -223,7 +251,7 @@ class TestRotas(unittest.TestCase):
         self.assertAlmostEqual(fitz.open(stream=r.data, filetype='pdf')[0].rect.width, 40 * MM, places=0)
         r = self.c.post('/api/etiquetas/gerar', data=dict(dados, arquivo=(io.BytesIO(self.pdf), 'etq.pdf')))
         self.assertIn('grande_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
-        r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'impresso': 'x/../y'})
+        r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'impresso': 'x/../y', 'autorizado_por': 'Teste', 'motivo': 'gerar de novo'})
         self.assertRegex(r.headers['Content-Disposition'], r'grande_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}\.pdf')   # inválida: usa a hora do servidor
 
     def test_gerar_com_extras(self):
@@ -240,6 +268,62 @@ class TestRotas(unittest.TestCase):
         self.assertIn('sáb 28/11 15:30', vp)
         shopee = next(t for t in textos if 'ACR_05' in t)
         self.assertNotIn('ML19', shopee)              # extra de conta do ML não vale para etiqueta da Shopee
+
+
+    def _gerar(self, **campos):
+        return self.c.post('/api/etiquetas/gerar', data=dict(campos, arquivo=(io.BytesIO(self.pdf), 'etq.pdf'), impresso='07/12/2026 14:00'))
+
+    def test_registra_e_bloqueia_a_segunda_vez(self):
+        r = self._gerar()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(self.planilha.linhas), 5)                     # a TikTok sem rodapé também entra, pelo nº UP do cabeçalho
+        self.assertTrue(all(x['tipo'] == 'GERADA' and x['arquivo'] == 'grande_07-12-2026_14-00.pdf' for x in self.planilha.linhas))
+        self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '0')
+        r = self._gerar()
+        self.assertEqual(r.status_code, 409)
+        d = r.get_json()
+        self.assertFalse(d['ok'])
+        self.assertEqual((len(d['repetidas']), d['total']), (5, 5))
+        self.assertEqual(len(self.planilha.linhas), 5)                     # nada foi anotado nem entregue
+        r = self._gerar(autorizado_por='Jo', motivo='x')                   # motivo curto demais
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('motivo', r.get_json()['error'])
+
+    def test_reimpressao_autorizada_grava_nome_e_motivo(self):
+        self._gerar()
+        r = self._gerar(autorizado_por='  Maria   Souza ', motivo='Etiqueta rasgou na impressora')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, 'application/pdf')
+        self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '5')
+        novas = self.planilha.linhas[5:]
+        self.assertEqual(len(novas), 5)
+        self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['autorizado_por'] == 'Maria Souza' and x['motivo'] == 'Etiqueta rasgou na impressora' for x in novas))
+
+    def test_so_as_novas_e_mistura(self):
+        self.planilha.linhas.append({'pedido': '', 'envio': '48648402000', 'upseller': '', 'autorizado_por': '', 'motivo': ''})   # 1ª etiqueta do ML já saiu antes
+        r = self._gerar()
+        self.assertEqual(r.status_code, 409)
+        rep = r.get_json()['repetidas']
+        self.assertEqual([x['envio'] for x in rep], ['48648402000'])
+        r = self._gerar(pular=json.dumps([rep[0]['pagina']]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
+        self.assertNotIn('48648402000', {x['envio'] for x in self.planilha.linhas[1:]})
+        self.assertTrue(all(x['tipo'] == 'GERADA' for x in self.planilha.linhas[1:]))
+        r = self.c.post('/api/etiquetas/pequena', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'pular': json.dumps([rep[0]['pagina']])})
+        self.assertEqual(r.status_code, 200)
+
+    def test_planilha_fora_do_ar_nao_entrega_pdf(self):
+        with mock.patch.object(fontes, 'etiquetas_geradas_registrar', side_effect=fontes.FonteIndisponivel('Não consegui falar com a planilha agora.')):
+            r = self._gerar()
+        self.assertEqual(r.status_code, 503)
+        self.assertNotEqual(r.mimetype, 'application/pdf')
+
+    def test_tudo_repetido_e_so_as_novas(self):
+        self._gerar()
+        r = self._gerar(pular=json.dumps([0, 1, 2, 3, 4]))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('já foram geradas', r.get_json()['error'])
 
 
 if __name__ == '__main__':

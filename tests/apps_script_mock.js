@@ -76,4 +76,27 @@ assert.deepStrictEqual([la[1], la[2], la[4], la[5], la[9], la[10]], ['', 0, 'Fal
 let lc = linhaDe('=CMD');
 assert.deepStrictEqual([lc[1], lc[4], lc[10]], [1, 'Falta de estoque', 'ML19, SHOPEE, UpSeller']);   // mantém os já contados pelo site
 assert.ok(pausasLer_().pausas.some(x => x.sku === 'UP_B' && x.contas === 'SHOPEE, UpSeller'));
+// ---- etiquetas geradas (apps_script/etiquetas_geradas.gs): histórico, casa por pedido, envio ou nº UpSeller
+eval(fs.readFileSync(__dirname + '/../apps_script/etiquetas_geradas.gs', 'utf8') + '\nglobalThis.etiquetasGeradasConsultar_ = etiquetasGeradasConsultar_; globalThis.etiquetasGeradasRegistrar_ = etiquetasGeradasRegistrar_;');
+assert.deepStrictEqual(etiquetasGeradasConsultar_({ itens: [{ pedido: '2000099' }] }).achados, {});      // aba ainda não existe
+assert.throws(() => etiquetasGeradasConsultar_({ itens: [] }));
+let g1 = etiquetasGeradasRegistrar_({ registros: [
+  { tipo: 'GERADA', conta: 'ML44', plataforma: 'ML', pedido: '2000099', envio: '48648402000', upseller: 'UP51AX068900', skus: 'VP40 x1', arquivo: 'grande_07-12-2026_14-00.pdf', autorizado_por: 'ignorado', motivo: 'ignorado' },
+  { tipo: 'GERADA', plataforma: 'TIKTOK', upseller: 'UP51AX068903', skus: '=HYPERLINK("x")' },
+  { tipo: 'GERADA', plataforma: 'TIKTOK' }] });                                                    // sem nenhum número: não entra
+assert.deepStrictEqual(g1, { gravados: 2 });
+const eg = abas['Etiquetas geradas'];
+assert.deepStrictEqual(eg.linhas()[0].slice(0, 3), ['Data e hora', 'Tipo', 'Conta']);
+assert.deepStrictEqual([eg.linhas()[1][1], eg.linhas()[1][9], eg.linhas()[1][10]], ['Gerada', '', '']);       // gerada normal não leva autorização
+assert.strictEqual(eg.linhas()[2][7], "'=HYPERLINK(\"x\")");                                                    // nada vira fórmula
+assert.throws(() => etiquetasGeradasRegistrar_({ registros: [{ tipo: 'REIMPRESSAO', pedido: '2000099', autorizado_por: 'Maria', motivo: '' }] }));
+assert.throws(() => etiquetasGeradasRegistrar_({ registros: [{ tipo: 'OUTRO', pedido: '1' }] }));
+etiquetasGeradasRegistrar_({ registros: [{ tipo: 'REIMPRESSAO', conta: 'ML44', pedido: '2000099', envio: '48648402000', autorizado_por: 'Maria', motivo: 'Rasgou' }] });
+assert.deepStrictEqual([eg.linhas()[3][1], eg.linhas()[3][9], eg.linhas()[3][10]], ['Reimpressão autorizada', 'Maria', 'Rasgou']);
+const ach = etiquetasGeradasConsultar_({ itens: [{ pedido: '2000099' }, { envio: '48648402000' }, { upseller: 'up51ax068903' }, { pedido: '777', envio: '1', upseller: 'UPX' }, { envio: '48648402000', pedido: '2000099' }] }).achados;
+assert.deepStrictEqual(Object.keys(ach).sort(), ['0', '1', '2', '4']);
+assert.deepStrictEqual([ach['0'].vezes, ach['0'].autorizado_por, ach['0'].motivo], [2, 'Maria', 'Rasgou']);
+assert.strictEqual(ach['4'].vezes, 2);                                                         // mesmo registro casando por pedido e envio conta uma vez
+assert.strictEqual(ach['2'].vezes, 1);
+
 console.log('apps script OK');

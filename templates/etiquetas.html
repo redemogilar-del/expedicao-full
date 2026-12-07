@@ -2,7 +2,7 @@
 {% block titulo %}Etiquetas UpSeller — Expedição Mogilar{% endblock %}
 {% block corpo %}
 <h1>Etiquetas UpSeller</h1>
-<p class="suave">Anexe o PDF de etiquetas baixado do UpSeller. O painel devolve um PDF novo, 10x15, com <b>metade a etiqueta original</b> e <b>metade o SKU grande</b> (em letras normais), a quantidade em destaque e cada produto separado. As etiquetas saem em <b>ordem alfabética de SKU</b>, agrupadas pela família (começo do SKU), com a numeração da sequência. Junto sai um <b>segundo PDF com etiquetas pequenas 40x40</b>: 2 por venda (uma para colar DENTRO e outra FORA da embalagem), na mesma ordem e numeração, só com SKU e quantidade bem grandes, para conferir quando houver devolução. Todas as etiquetas trazem a data e a hora da impressão. Os arquivos saem como <b>grande_data_hora</b> e <b>pequena_data_hora</b>. Cada etiqueta gerada fica anotada na planilha (aba <b>Etiquetas geradas</b>). Se uma etiqueta já foi gerada antes, ela só sai de novo com a autorização de alguém (nome e motivo, também anotados). Nada é alterado no UpSeller nem no Mercado Livre.</p>
+<p class="suave">Anexe o PDF de etiquetas baixado do UpSeller. O painel devolve um PDF novo, 10x15, com <b>metade a etiqueta original</b> e <b>metade o SKU grande</b> (em letras normais), a quantidade em destaque e cada produto separado. As etiquetas saem em <b>ordem alfabética de SKU</b>, agrupadas pela família (começo do SKU), com a numeração da sequência. Junto sai um <b>segundo PDF com etiquetas pequenas 40x40</b>: 2 por venda (uma para colar DENTRO e outra FORA da embalagem), na mesma ordem e numeração, só com SKU e quantidade bem grandes, para conferir quando houver devolução. Todas as etiquetas trazem a data e a hora da impressão. Os arquivos saem como <b>grande_data_hora</b> e <b>pequena_data_hora</b>. Cada etiqueta gerada fica anotada na planilha (aba <b>Etiquetas geradas</b>). Se uma etiqueta já foi gerada antes, ela fica barrada (as outras saem normalmente) e só sai de novo com a autorização de alguém (nome e motivo, também anotados). Nada é alterado no UpSeller nem no Mercado Livre.</p>
 
 <section class="cartao">
   <div class="passo">
@@ -23,7 +23,7 @@
 <div id="eProg" class="progresso" hidden><div id="eBarra"></div><span id="eProgTxt"></span></div>
 
 <section id="eAut" class="cartao" hidden>
-  <h2>Etiquetas já geradas antes</h2>
+  <h2>Etiquetas barradas: já geradas antes</h2>
   <p id="eAutTxt"></p>
   <div class="tabela-caixa">
     <table><thead><tr><th>Nº</th><th>SKU(s)</th><th>Pedido</th><th>Gerada antes em</th><th>Pág. no PDF</th></tr></thead><tbody id="eAutCorpo"></tbody></table>
@@ -33,7 +33,7 @@
     <label class="inline-campo">Motivo <input type="text" id="eAutMotivo" maxlength="300" size="40" placeholder="Ex.: etiqueta rasgou na impressora"></label>
   </div>
   <p id="eAutErro" class="aviso erro" hidden></p>
-  <div class="acoes"><button class="primario" id="eAutorizar">Autorizar e gerar todas</button> <button id="eSoNovas">Gerar só as novas</button> <button id="eAutCancelar">Cancelar</button></div>
+  <div class="acoes"><button class="primario" id="eAutorizar">Autorizar e gerar todas</button> <button id="eAutCancelar">Não gerar as barradas</button></div>
 </section>
 
 <section id="eResultado" hidden>

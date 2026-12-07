@@ -288,7 +288,7 @@ def api_etiquetas_pequena():
         _, etqs, impresso = _form_etiquetas()
         pdf = etiquetas.gerar_pequena(etqs, impresso)
         log.info('ETIQUETAS pequenas 40x40 geradas: %d vendas', len(etqs))
-        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo('pequena', impresso))
+        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo('pequena_reimpressao' if request.form.get('reimpressao') == '1' else 'pequena', impresso))
     except Exception as exc:
         return _erro_etiquetas(exc)
 
@@ -318,7 +318,7 @@ def api_etiquetas_gerar():
                 erro = 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).'
             return jsonify(ok=False, error=erro, repetidas=lista, total=len(etqs)), 409
         pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1', impresso=impresso)
-        nome = _nome_arquivo('grande', impresso)
+        nome = _nome_arquivo('grande_reimpressao' if repetidas else 'grande', impresso)
         regs = []
         for i, e in enumerate(etqs):
             if not any(chaves[i].values()):

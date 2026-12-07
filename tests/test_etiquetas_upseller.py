@@ -252,7 +252,7 @@ class TestRotas(unittest.TestCase):
         r = self.c.post('/api/etiquetas/gerar', data=dict(dados, arquivo=(io.BytesIO(self.pdf), 'etq.pdf')))
         self.assertIn('grande_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
         r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'impresso': 'x/../y', 'autorizado_por': 'Teste', 'motivo': 'gerar de novo'})
-        self.assertRegex(r.headers['Content-Disposition'], r'grande_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}\.pdf')   # inválida: usa a hora do servidor
+        self.assertRegex(r.headers['Content-Disposition'], r'grande_reimpressao_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}\.pdf')   # (2ª vez, autorizada) inválida: usa a hora do servidor
 
     def test_gerar_com_extras(self):
         extras = {'0': {'conta': 'ML44', 'pedido': '2000099', 'coleta_dt': '2026-11-28T14:00'}, '2': {'conta': 'ML19'}}
@@ -295,6 +295,7 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.mimetype, 'application/pdf')
         self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '5')
+        self.assertIn('grande_reimpressao_07-12-2026_14-00.pdf', r.headers['Content-Disposition'])
         novas = self.planilha.linhas[5:]
         self.assertEqual(len(novas), 5)
         self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['autorizado_por'] == 'Maria Souza' and x['motivo'] == 'Etiqueta rasgou na impressora' for x in novas))
@@ -312,6 +313,25 @@ class TestRotas(unittest.TestCase):
         self.assertTrue(all(x['tipo'] == 'GERADA' for x in self.planilha.linhas[1:]))
         r = self.c.post('/api/etiquetas/pequena', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'pular': json.dumps([rep[0]['pagina']])})
         self.assertEqual(r.status_code, 200)
+
+    def test_novas_saem_e_depois_so_as_barradas_com_autorizacao(self):
+        self.planilha.linhas.append({'pedido': '', 'envio': '48648402000', 'upseller': '', 'autorizado_por': '', 'motivo': ''})
+        rep = self._gerar().get_json()['repetidas']
+        barradas = [x['pagina'] for x in rep]
+        r = self._gerar(pular=json.dumps(barradas))                       # 1) as novas saem na hora
+        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
+        novas = [p for p in range(5) if p not in barradas]
+        r = self._gerar(pular=json.dumps(novas))                          # 2) só as barradas, sem autorização: barrada
+        self.assertEqual(r.status_code, 409)
+        r = self._gerar(pular=json.dumps(novas), autorizado_por='Ana', motivo='Etiqueta perdida')   # 3) autorizada
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 1)
+        self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '1')
+        ultima = self.planilha.linhas[-1]
+        self.assertEqual((ultima['envio'], ultima['tipo'], ultima['autorizado_por']), ('48648402000', 'REIMPRESSAO', 'Ana'))
+        self.assertEqual(len(self.planilha.linhas), 1 + 4 + 1)            # cada etiqueta anotada uma vez por geração
+        r = self.c.post('/api/etiquetas/pequena', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'pular': json.dumps(novas), 'reimpressao': '1', 'impresso': '07/12/2026 14:00'})
+        self.assertIn('pequena_reimpressao_07-12-2026_14-00.pdf', r.headers['Content-Disposition'])
 
     def test_planilha_fora_do_ar_nao_entrega_pdf(self):
         with mock.patch.object(fontes, 'etiquetas_geradas_registrar', side_effect=fontes.FonteIndisponivel('Não consegui falar com a planilha agora.')):

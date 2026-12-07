@@ -15,6 +15,8 @@
 //
 // A planilha passa a ter a aba "Etiquetas geradas": UMA linha por etiqueta a cada vez que o arquivo é gerado (é um
 // histórico: nada é apagado nem atualizado). Reimpressão autorizada fica com o nome de quem autorizou e o motivo.
+// As duas funções devolvem `ok: true` (o doPost só repassa o objeto; sem ele o site entende que a ação não existe).
+// Colado no Codigo.gs da planilha Banco de Dados ML Hub em 07/12/2026 (implantação "V40 etiquetas geradas", versão 55).
 
 var EG_ABA_ = 'Etiquetas geradas';
 var EG_CAB_ = ['Data e hora', 'Tipo', 'Conta', 'Plataforma', 'Pedido', 'Nº do envio', 'Nº UpSeller', 'SKUs', 'Arquivo', 'Autorizado por', 'Motivo'];
@@ -77,7 +79,7 @@ function etiquetasGeradasConsultar_(b) {
     achados[String(i)] = { primeira: vistos[0].data, ultima: ult.data, vezes: vistos.length, autorizado_por: ult.autorizado_por, motivo: ult.motivo };
   });
 
-  return { achados: achados };
+  return { ok: true, achados: achados };
 }
 
 // b.registros = [{tipo: GERADA|REIMPRESSAO, conta, plataforma, pedido, envio, upseller, skus, arquivo, autorizado_por, motivo}]
@@ -101,7 +103,7 @@ function etiquetasGeradasRegistrar_(b) {
       egTexto_(x.upseller, 40), egTexto_(x.skus, 300), egTexto_(x.arquivo, 80), x.tipo === 'REIMPRESSAO' ? quem : '', x.tipo === 'REIMPRESSAO' ? motivo : '']);
   });
 
-  if (!linhas.length) return { gravados: 0 };
+  if (!linhas.length) return { ok: true, gravados: 0 };
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -110,7 +112,7 @@ function etiquetasGeradasRegistrar_(b) {
     const sh = egAba_();
     sh.getRange(sh.getLastRow() + 1, 1, linhas.length, EG_CAB_.length).setNumberFormat('@').setValues(linhas);   // tudo texto: nada perde zeros
     SpreadsheetApp.flush();
-    return { gravados: linhas.length };
+    return { ok: true, gravados: linhas.length };
   } finally {
     lock.releaseLock();
   }

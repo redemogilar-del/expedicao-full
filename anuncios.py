@@ -32,7 +32,7 @@ def _reservar(chave):
 
 
 def _ler(tk, vendedor, mlb):
-    item = fontes._ml(tk, '/items/' + mlb)
+    item = fontes.item_com_sku(tk, mlb)
     if not isinstance(item, dict) or str(item.get('id')) != mlb:
         raise Bloqueio('A API não retornou este anúncio.')
     if str(item.get('seller_id')) != str(vendedor):

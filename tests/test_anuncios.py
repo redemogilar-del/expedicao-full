@@ -119,6 +119,16 @@ class TestTrocarSkuVendas(Base):
         self.assertEqual(d['resultados'][0]['status'], 'OK', d)
         self.assertEqual(self.fake.itens['MLB200000001']['seller_custom_field'], 'NOVO_1')
 
+    def test_sku_guardado_so_no_atributo_da_variacao(self):
+        lido = self.post('/api/vendas/anuncios-skus', {'conta': 'ML19', 'itens': [{'mlb': 'MLB100000004'}]}).get_json()['anuncios'][0]
+        self.assertEqual({l['variacao']: l['sku'] for l in lido['locais']}, {11: 'GR_P', 12: 'GR_G', 13: 'ZZ'})
+        d = self.post('/api/vendas/sku-trocar', {'conta': 'ML19', 'confirmacao': 'TROCAR_SKU', 'itens': [{'mlb': 'MLB100000004', 'trocas': [{'variacao': 12, 'sku_atual': 'GR_G', 'sku_novo': 'GR_G2'}]}]}).get_json()
+        self.assertEqual(d['resultados'][0]['status'], 'OK', d)
+        self.assertEqual([v['id'] for v in self.fake.itens['MLB100000004']['variations']], [11, 12, 13])
+        # preencher como "sem SKU" uma variação que já tem SKU no atributo não pode passar por cima dele
+        d = self.post('/api/vendas/sku-trocar', {'conta': 'ML19', 'confirmacao': 'TROCAR_SKU', 'itens': [{'mlb': 'MLB100000004', 'trocas': [{'variacao': 12, 'sku_atual': '', 'sku_novo': 'OUTRO'}]}]}).get_json()
+        self.assertEqual(d['resultados'][0]['status'], 'PULADO', d)
+
     def test_sku_mudou_no_ml_nao_troca(self):
         d = self.post('/api/vendas/sku-trocar', {'conta': 'ML19', 'confirmacao': 'TROCAR_SKU', 'itens': [{'mlb': 'MLB100000003', 'sku_atual': 'GR_25kg', 'sku_novo': 'X'}]}).get_json()
         self.assertEqual(d['resultados'][0]['status'], 'PULADO')

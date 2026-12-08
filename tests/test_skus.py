@@ -30,6 +30,12 @@ class FakeML:
         }
         self.puts, self.recusa, self.ignora = [], False, False
 
+    def _como_o_ml(self, item, params):
+        """Como no ML de verdade: sem include_attributes=all as variações vêm sem os atributos (e sem o SELLER_SKU)."""
+        if (params or {}).get('include_attributes') == 'all' or not item.get('variations'):
+            return item
+        return dict(item, variations=[{k: x for k, x in v.items() if k != 'attributes'} for v in item['variations']])
+
     def ml(self, tk, caminho, params=None):
         if caminho.endswith('/items/search'):
             if params.get('scroll_id') == 'FIM':
@@ -39,9 +45,9 @@ class FakeML:
                 ids = ids[:1]
             return {'results': ids, 'scroll_id': 'FIM', 'paging': {'total': len([1 for x in self.itens.values() if not params.get('status') or x['status'] == params['status']])}}
         if caminho == '/items':
-            return [{'code': 200, 'body': self.itens[i]} for i in params['ids'].split(',')]
+            return [{'code': 200, 'body': self._como_o_ml(self.itens[i], params)} for i in params['ids'].split(',')]
         if caminho.startswith('/items/'):
-            return self.itens[caminho.split('/')[-1]]
+            return self._como_o_ml(self.itens[caminho.split('/')[-1]], params)
         raise RuntimeError('rota inesperada ' + caminho)
 
     def put(self, url, json=None, **kw):

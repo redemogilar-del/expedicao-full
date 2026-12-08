@@ -237,6 +237,15 @@ def lote_bloqueado():
     return _MULTI_403[0] is not None and time.monotonic() - _MULTI_403[0] <= MULTI_403_PAUSA_S
 
 
+# Sem isto o Mercado Livre não manda os atributos de cada variação, e o SKU da variação (SELLER_SKU) parece vazio.
+COM_SKU_VARIACAO = {'include_attributes': 'all'}
+
+
+def item_com_sku(tk, mlb):
+    """Anúncio completo, com os atributos (e o SKU) de cada variação."""
+    return _ml(tk, '/items/' + mlb, dict(COM_SKU_VARIACAO))
+
+
 def itens_lote(tk, ids, attributes=None):
     """Lê até 20 anúncios no formato da leitura em lote do ML ([{code, body}]).
 
@@ -244,8 +253,9 @@ def itens_lote(tk, ids, attributes=None):
     continua funcionando. Se o lote for recusado com 403, lê cada anúncio sozinho e devolve no mesmo formato
     (o corpo vem completo: tem todos os campos de `attributes`). Por 10 minutos nem tenta o lote de novo."""
     ids = [str(i) for i in ids]
+    com_sku = 'variations' in (attributes or '').split(',')
     if not lote_bloqueado():
-        params = {'ids': ','.join(ids)}
+        params = dict(COM_SKU_VARIACAO if com_sku else {}, ids=','.join(ids))
         if attributes:
             params['attributes'] = attributes
         try:
@@ -256,7 +266,7 @@ def itens_lote(tk, ids, attributes=None):
             _MULTI_403[0] = time.monotonic()
     saida = []
     for i in ids:
-        corpo = _ml(tk, '/items/' + i)
+        corpo = item_com_sku(tk, i) if com_sku else _ml(tk, '/items/' + i)
         saida.append({'code': 200, 'body': corpo} if isinstance(corpo, dict) and str(corpo.get('id')) == i else {'code': 404, 'body': None})
     return saida
 

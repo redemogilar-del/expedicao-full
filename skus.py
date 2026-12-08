@@ -522,7 +522,7 @@ def _corpo(mudancas, item):
 def diagnosticar(conta, mlb):
     """Somente leitura: o que o Mercado Livre guarda de SKU e de fotos num anúncio, e se a varredura enxergou o mesmo."""
     tk = fontes.token(conta)
-    completo = fontes._ml(tk, '/items/' + mlb)
+    completo = fontes.item_com_sku(tk, mlb)
     if not isinstance(completo, dict) or str(completo.get('id')) != mlb:
         raise Bloqueio('A API não retornou este anúncio.')
     if str(completo.get('seller_id')) != str(fontes._vendedor(conta, tk)):
@@ -586,7 +586,7 @@ def _motivo_recusa(texto):
 def _o_que_esta_repetido(tk, mlb):
     """Somente leitura, só para explicar uma recusa 'attributes.duplicated': atributos que aparecem 2x no anúncio (ou nas variações) e o produto do usuário. Nunca falha."""
     try:
-        item = fontes._ml(tk, '/items/' + mlb)
+        item = fontes.item_com_sku(tk, mlb)
         if not isinstance(item, dict):
             return ''
         partes = []
@@ -610,7 +610,7 @@ def trocar_item(conta, tk, vendedor, mlb, alvos, regra):
     """Troca o SKU dos locais `alvos` [(variacao, sku_visto, sku_novo_individual)] de um anúncio. Devolve um dicionário de resultado."""
     r = {'mlb': mlb, 'status': 'PULADO', 'mensagem': '', 'trocas': []}
     try:
-        item = fontes._ml(tk, '/items/' + mlb)
+        item = fontes.item_com_sku(tk, mlb)
         if not isinstance(item, dict) or str(item.get('id')) != mlb:
             raise Bloqueio('A API não retornou este anúncio.')
         if str(item.get('seller_id')) != str(vendedor):
@@ -659,7 +659,7 @@ def trocar_item(conta, tk, vendedor, mlb, alvos, regra):
         if not resp.ok:
             r.update(status='ERRO', mensagem='O Mercado Livre recusou a troca (HTTP %s): %s' % (resp.status_code, _motivo_recusa(resp.text)) + (_o_que_esta_repetido(tk, mlb) if 'attributes.duplicated' in resp.text else ''))
             return r
-        relido = fontes._ml(tk, '/items/' + mlb)
+        relido = fontes.item_com_sku(tk, mlb)
         conf = {l['variacao']: l for l in locais(relido)}      # (locais sem SKU não aparecem aqui; um SKU novo aparece)
         tudo_ok = True
         for var, loc, mud in previstos:

@@ -49,6 +49,21 @@ class TestImpostos(unittest.TestCase):
             with mock.patch.object(fontes._SESS, 'post', return_value=r), self.assertRaises(fontes.FonteIndisponivel):
                 fontes.impostos_conta('ML19')
 
+    def test_erro_500_do_google_tenta_de_novo(self):
+        bom = Resp({'ok': True, 'conta': 'ML44', 'imposto_embalagem_normal_pct': 16, 'imposto_embalagem_full_pct': 18})
+        with mock.patch.object(fontes.time, 'sleep'), mock.patch.object(fontes._SESS, 'post', side_effect=[Resp({}, 500), fontes.requests.Timeout(), bom]) as p:
+            self.assertEqual(fontes.impostos_conta('ML44'), {'normal': 16.0, 'full': 18.0})
+            self.assertEqual(p.call_count, 3)
+        with mock.patch.object(fontes.time, 'sleep'), mock.patch.object(fontes._SESS, 'post', return_value=Resp({}, 500)) as p:
+            with self.assertRaises(fontes.FonteIndisponivel):
+                fontes.impostos_conta('ML44')
+            self.assertEqual(p.call_count, 3)
+
+    def test_gravacao_na_planilha_nunca_repete_sozinha(self):
+        with mock.patch.object(fontes._SESS, 'post', return_value=Resp({}, 500)) as p, self.assertRaises(fontes.FonteIndisponivel):
+            fontes.etiquetas_geradas_registrar([{'pedido': '1'}])
+        self.assertEqual(p.call_count, 1)
+
 
 class TestCustos(unittest.TestCase):
     def setUp(self):

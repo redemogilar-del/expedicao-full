@@ -91,6 +91,10 @@ def grupo_do_sku(sku):
     return (e.split('_') or [''])[0] or 'SEM SKU'
 
 
+def _grupo_dos_itens(itens):
+    return grupo_do_sku(min(itens, key=lambda i: skus.esqueleto(i['sku']))['sku']) if itens else 'SEM SKU'
+
+
 # ---------------------------------------------------------------- leitura
 _RE_RODAPE = re.compile(r'SKU\s*:\s*(\d+)\s*;\s*Total\s*Items?\s*:\s*(\d+)\s*;?(.*)$', re.I | re.S)
 _RE_UPSELLER = re.compile(r'#?\b(UP[0-9A-Z]{8,14})\b')
@@ -107,11 +111,27 @@ _RE_SHOPEE_PED = re.compile(r'\b(\d{6}[0-9A-Z]{8})\b')
 _RE_TIKTOK_PED = re.compile(r'\b(\d{17,19})\b')
 
 
+def pedido_shopee(texto):
+    """Nº do pedido da Shopee impresso na etiqueta ('261208AR01HTB5' = data aammdd + 8 letras/números), ou ''.
+    Confere a data e exige letra no meio, para um CNPJ ou outro número de 14 dígitos não passar por pedido; só com
+    dígitos vale apenas logo depois de "Pedido:"."""
+    t = (texto or '').upper()
+    m = re.search(r'PEDIDO\s*:?\s*(\d{6}[0-9A-Z]{8})\b', t)
+    for sn in ([m.group(1)] if m else []) + [x for x in _RE_SHOPEE_PED.findall(t) if re.search('[A-Z]', x)]:
+        if 1 <= int(sn[2:4]) <= 12 and 1 <= int(sn[4:6]) <= 31:
+            return sn
+    return ''
+
+
 def plataforma(texto):
     t = texto.lower()
     if 'tiktok' in t or 'tik tok' in t:
         return 'TIKTOK'
     if 'shopee' in t or 'spx' in t:
+        return 'SHOPEE'
+    # Na etiqueta padrão da Shopee o nome "Shopee" é desenho (não é texto) e ela traz "Envio previsto": sem olhar o nº do
+    # pedido ela passava por etiqueta do Mercado Livre.
+    if pedido_shopee(texto) and not _RE_ENVIO.search(texto) and not _RE_DESPACHAR.search(texto) and not conta_do_remetente(texto):
         return 'SHOPEE'
     if 'mercado' in t or 'envio' in t or 'despachar' in t:
         return 'ML'
@@ -186,8 +206,7 @@ def _ler_pagina(pg, n):
     env = _RE_ENVIO.search(texto)
     pedido = ''
     if plat == 'SHOPEE':
-        m = _RE_SHOPEE_PED.search(texto.upper())
-        pedido = m.group(1) if m else ''
+        pedido = pedido_shopee(texto)
     elif plat == 'TIKTOK':
         m = _RE_TIKTOK_PED.search(texto)
         pedido = m.group(1) if m else ''
@@ -199,7 +218,7 @@ def _ler_pagina(pg, n):
         'itens': itens, 'total_itens': (cont or {}).get('total') or sum(i['qtd'] for i in itens),
         'envio': re.sub(r'\s', '', env.group(1)) if env else '', 'pedido': pedido, 'upseller': ups.group(1) if ups else '',
         'despachar': desp.group(1).strip() if desp else '', 'deadline': dl.group(1) if dl else '',
-        'grupo': grupo_do_sku(min(itens, key=lambda i: skus.esqueleto(i['sku']))['sku']) if itens else 'SEM SKU', 'lido': bool(itens),
+        'grupo': _grupo_dos_itens(itens), 'lido': bool(itens),
     }
 
 
@@ -708,9 +727,24 @@ def texto_coleta(coleta_dt, hora=''):
 _RE_LIVRE = re.compile(r'^[0-9A-Za-z ]{0,30}$')
 
 
+def _itens_extras(lista):
+    """Produtos que a tela buscou na Shopee -> itens da etiqueta. Se algum estiver fora do formato, não usa nenhum
+    (melhor "SKU não veio" do que uma etiqueta com produto faltando)."""
+    saida = []
+    for x in lista if isinstance(lista, list) and len(lista) <= 100 else []:
+        q = x.get('qtd') if isinstance(x, dict) else None
+        if isinstance(q, bool) or not isinstance(q, int) or not 1 <= q <= 9999:
+            return []
+        sku = str(x.get('sku') or '').strip()[:100]
+        saida.append({'sku_original': sku, 'sku': sku_legivel(sku) or '(sem SKU)', 'variacao': texto_legivel(str(x.get('variacao') or '')[:120]),
+                      'descricao': texto_legivel(str(x.get('descricao') or '')[:200]), 'qtd': q})
+    return saida
+
+
 def aplicar_extras(etqs, extras, hora=''):
-    """Junta às etiquetas lidas do PDF o que a tela achou no Mercado Livre (conta, nº da venda, prazo). `extras` é
-    {pagina: {conta, pedido, coleta_dt}}; valores fora do formato são ignorados (o PDF manda, a tela só complementa)."""
+    """Junta às etiquetas lidas do PDF o que a tela achou no Mercado Livre (conta, nº da venda, prazo) e na Shopee (produtos
+    e prazo). `extras` é {pagina: {conta, pedido, coleta_dt, itens}}; valores fora do formato são ignorados (o PDF manda, a
+    tela só complementa). Como o SKU pode chegar aqui, devolve a lista reordenada e renumerada."""
     for e in etqs:
         x = extras.get(str(e['pagina'])) or extras.get(e['pagina']) or {}
         if not isinstance(x, dict):
@@ -722,9 +756,13 @@ def aplicar_extras(etqs, extras, hora=''):
         ped = str(x.get('pedido') or '')
         if ped and re.match(r'^\d{6,20}$', ped) and not e.get('pedido'):
             e['pedido'] = ped
+        if e.get('plataforma') == 'SHOPEE' and not e.get('itens'):
+            itens = _itens_extras(x.get('itens'))
+            if itens:
+                e.update(itens=itens, total_itens=sum(i['qtd'] for i in itens), grupo=_grupo_dos_itens(itens), lido=True)
         col = texto_coleta(x.get('coleta_dt'), hora)
         if col:
             e['coleta'] = col
         elif hora and _RE_HORA.match(hora) and e.get('despachar'):
             e['coleta'] = e['despachar'] + ' ' + hora
-    return etqs
+    return ordenar(etqs)

@@ -268,5 +268,28 @@ class TestRotas(unittest.TestCase):
             self.assertEqual(self.c.post('/api/vendas/etiquetas-ler', json={'conta': 'SHOPEE', 'pedidos': [SN_A]}).get_json()['etiquetas'][SN_A]['situacao'], 'GERADA')
 
 
+class TestItensEtiqueta(unittest.TestCase):
+    """Produtos para a aba Etiquetas UpSeller (a etiqueta padrão da Shopee não traz SKU)."""
+    def test_sku_do_modelo_ou_do_anuncio_e_quantidade(self):
+        app_mod.app.config['TESTING'] = True
+        c = app_mod.app.test_client()
+        c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'})
+        shopee._TOKEN.update(valor=None, ate=0.0)
+        with com(FakeShopee()):
+            d = c.post('/api/etiquetas/shopee', json={'pedidos': [SN_A, '261101AAAAAAAA']}).get_json()
+            self.assertEqual(c.post('/api/etiquetas/shopee', json={'pedidos': ['123']}).status_code, 400)
+        self.assertEqual([(i['sku'], i['variacao'], i['qtd']) for i in d['info'][0]['itens']], [('VP4O_5m2', '', 1), ('K!T_X', 'Cinza', 2)])
+        self.assertRegex(d['info'][0]['coleta_dt'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$')
+        self.assertIn('não encontrei', d['info'][1]['erro'])
+
+    def test_pedido_dividido_ou_cancelado_avisa(self):
+        it = [{'item_sku': 'A', 'model_quantity_purchased': 3}]
+        with mock.patch.object(shopee, 'detalhes', return_value={SN_A: {'item_list': it, 'package_list': [{}, {}]}, SN_B: {'item_list': it, 'order_status': 'CANCELLED'}}):
+            a, b = shopee.itens_etiqueta([SN_A, SN_B])
+        self.assertEqual(a['itens'], []); self.assertIn('2 pacotes', a['erro'])
+        self.assertIn('Cancelado', b['erro'])
+
+
+
 if __name__ == '__main__':
     unittest.main()

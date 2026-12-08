@@ -9,20 +9,20 @@
     <label>Conta<select id="sConta"><option value="AMBAS" selected>As duas ao mesmo tempo (ML19 e ML44)</option><option value="ML19">Só ML19</option><option value="ML44">Só ML44</option></select></label>
     <label>Como buscar<select id="sModo">
       <optgroup label="Pelo título do anúncio (com ou sem SKU)">
-        <option value="tit_contem" selected>Título que contém as palavras…</option><option value="tit_exato">Título exato…</option><option value="tit_comeca">Título que começa com…</option>
+        <option value="tit_contem" selected>Título ou variação que contém as palavras…</option><option value="tit_exato">Título exato…</option><option value="tit_comeca">Título que começa com…</option>
       </optgroup>
       <optgroup label="Pelo SKU que já existe">
         <option value="igual">SKU igual a…</option><option value="contem">SKU que contém…</option><option value="comeca">SKU que começa com…</option>
       </optgroup>
       <optgroup label="Anúncios SEM SKU (busca pelo título)">
-        <option value="sem_contem">Sem SKU, título que contém as palavras…</option><option value="sem_exato">Sem SKU, título exato…</option><option value="sem_comeca">Sem SKU, título que começa com…</option><option value="sem_todos">Sem SKU: ver todos e preencher o SKU</option>
+        <option value="sem_contem">Sem SKU, título ou variação que contém as palavras…</option><option value="sem_exato">Sem SKU, título exato…</option><option value="sem_comeca">Sem SKU, título que começa com…</option><option value="sem_todos">Sem SKU: ver todos e preencher o SKU</option>
       </optgroup>
     </select></label>
-    <label id="sTermoRot"><span id="sTermoTxt">Palavras do título</span><input type="text" id="sTermo" maxlength="100" autocomplete="off" placeholder="ex.: granito 25kg"></label>
+    <label id="sTermoRot"><span id="sTermoTxt">Palavras do título ou da variação</span><input type="text" id="sTermo" maxlength="100" autocomplete="off" placeholder="ex.: granito 25kg"></label>
     <label id="sNovoCaixa" hidden>SKU novo (opcional)<input type="text" id="sNovo" maxlength="100" autocomplete="off" placeholder="vazio = digitar em cada linha"></label>
     <label id="sEscopoCaixa" hidden>O que trocar<select id="sEscopo"><option value="inteiro">O SKU inteiro pelo SKU novo</option><option value="trecho">Só o trecho encontrado</option></select></label>
   </div>
-  <p class="suave pequeno" id="sAjuda"><b>Busca pelo título:</b> "contém as palavras" acha o título com todas as palavras, em qualquer ordem; "exato" exige o título inteiro igual; "começa com" olha o início do título. Maiúsculas e acentos não importam. <b>Busca pelo SKU:</b> em "contém" separe com espaço vários pedaços do SKU (todos precisam estar nele, em qualquer ordem); "contém" e "começa com" ignoram os disfarces de letra (@ = A, 0 = O, Ɛ/€/£ = E, ! = I). O SKU novo é opcional: vazio, você digita o SKU em cada linha. Depois de buscar, digite o SKU na coluna da linha ou preencha vários de uma vez. Nas buscas "Sem SKU" entram só anúncios ou variações que estão sem SKU. Anúncios com variações aparecem variação por variação. A busca lê todos os anúncios da conta e pode levar alguns minutos; você pode parar quando quiser.</p>
+  <p class="suave pequeno" id="sAjuda"><b>Busca pelo título:</b> "contém as palavras" procura no título <b>e na variação</b>, em qualquer ordem (ex.: "laje cinza" acha o título com "laje" e traz só a variação Cinza); "exato" exige o título inteiro igual; "começa com" olha o início do título. Maiúsculas e acentos não importam. <b>Busca pelo SKU:</b> em "contém" separe com espaço vários pedaços do SKU (todos precisam estar nele, em qualquer ordem); "contém" e "começa com" ignoram os disfarces de letra (@ = A, 0 = O, Ɛ/€/£ = E, ! = I). O SKU novo é opcional: vazio, você digita o SKU em cada linha. Depois de buscar, digite o SKU na coluna da linha ou preencha vários de uma vez. Nas buscas "Sem SKU" entram só anúncios ou variações que estão sem SKU. Anúncios com variações aparecem variação por variação. A busca lê todos os anúncios da conta e pode levar alguns minutos; você pode parar quando quiser.</p>
   <div class="acoes"><button class="primario" id="sBuscar">Buscar anúncios</button><button id="sSemSku">Ver anúncios sem SKU e preencher</button><button id="sParar" hidden>Parar busca</button></div>
 </section>
 

@@ -237,6 +237,15 @@ def lote_bloqueado():
     return _MULTI_403[0] is not None and time.monotonic() - _MULTI_403[0] <= MULTI_403_PAUSA_S
 
 
+# Sem isto o Mercado Livre não manda os atributos de cada variação, e o SKU da variação (SELLER_SKU) parece vazio.
+COM_SKU_VARIACAO = {'include_attributes': 'all'}
+
+
+def item_com_sku(tk, mlb):
+    """Anúncio completo, com os atributos (e o SKU) de cada variação."""
+    return _ml(tk, '/items/' + mlb, dict(COM_SKU_VARIACAO))
+
+
 def itens_lote(tk, ids, attributes=None):
     """Lê até 20 anúncios no formato da leitura em lote do ML ([{code, body}]).
 
@@ -244,8 +253,9 @@ def itens_lote(tk, ids, attributes=None):
     continua funcionando. Se o lote for recusado com 403, lê cada anúncio sozinho e devolve no mesmo formato
     (o corpo vem completo: tem todos os campos de `attributes`). Por 10 minutos nem tenta o lote de novo."""
     ids = [str(i) for i in ids]
+    com_sku = 'variations' in (attributes or '').split(',')
     if not lote_bloqueado():
-        params = {'ids': ','.join(ids)}
+        params = dict(COM_SKU_VARIACAO if com_sku else {}, ids=','.join(ids))
         if attributes:
             params['attributes'] = attributes
         try:
@@ -256,7 +266,7 @@ def itens_lote(tk, ids, attributes=None):
             _MULTI_403[0] = time.monotonic()
     saida = []
     for i in ids:
-        corpo = _ml(tk, '/items/' + i)
+        corpo = item_com_sku(tk, i) if com_sku else _ml(tk, '/items/' + i)
         saida.append({'code': 200, 'body': corpo} if isinstance(corpo, dict) and str(corpo.get('id')) == i else {'code': 404, 'body': None})
     return saida
 
@@ -773,14 +783,33 @@ def pedidos_financeiros(conta, inicio, fim, offset=0, limite=20, somente_a_envia
     return {'itens': itens, 'total': total, 'proximo': proximo, 'concluido': not pedidos or proximo >= total}
 
 
-def _sheets_post(corpo, espera=35, falta='A planilha ainda não tem o trecho das etiquetas (arquivo apps_script/etiquetas.gs). Falta colocar no Apps Script.'):
+ESPERAS_PLANILHA = (1.5, 3)         # segundos antes da 2ª e da 3ª tentativa de LEITURA
+ORCAMENTO_PLANILHA_S = 25           # passou disso, não tenta de novo (o pedido da tela não pode demorar demais)
+
+
+def _post_planilha(url, corpo, espera, tentativas=1):
+    """POST no Apps Script -> JSON. O Google às vezes responde 500 (ou uma página de erro) e na tentativa seguinte funciona:
+    em LEITURA use `tentativas` > 1. Em gravação deixe 1 (a primeira pode ter gravado). Falha final: RequestException/ValueError."""
+    inicio = time.monotonic()
+    for n in range(tentativas):
+        try:
+            r = _SESS.post(url, json=corpo, timeout=(5, espera), allow_redirects=True)
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as exc:
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            definitivo = status is not None and status < 500 and status != 429      # 401/403/404: repetir não adianta
+            if definitivo or n + 1 >= tentativas or time.monotonic() - inicio > ORCAMENTO_PLANILHA_S:
+                raise
+            time.sleep(ESPERAS_PLANILHA[min(n, len(ESPERAS_PLANILHA) - 1)])
+
+
+def _sheets_post(corpo, espera=35, tentativas=1, falta='A planilha ainda não tem o trecho das etiquetas (arquivo apps_script/etiquetas.gs). Falta colocar no Apps Script.'):
     url, chave = os.getenv('EXP_SHEETS_URL', '').strip(), os.getenv('EXP_SHEETS_KEY', '').strip()
     if not url.startswith('https://script.google.com/') or not chave:
         raise FonteIndisponivel('A planilha não está configurada (EXP_SHEETS_URL e EXP_SHEETS_KEY no Render).')
     try:
-        r = _SESS.post(url, json=dict(corpo, chave=chave), timeout=(5, espera), allow_redirects=True)
-        r.raise_for_status()
-        dados = r.json()
+        dados = _post_planilha(url, dict(corpo, chave=chave), espera, tentativas)
     except (requests.RequestException, ValueError) as exc:
         raise FonteIndisponivel('Não consegui falar com a planilha agora (%s). Tente de novo.' % str(exc)[:80])
     if not isinstance(dados, dict) or dados.get('ok') is not True:
@@ -866,9 +895,7 @@ def impostos_conta(conta):
     if not url.startswith('https://script.google.com/') or not chave:
         raise FonteIndisponivel('A planilha não está configurada (EXP_SHEETS_URL e EXP_SHEETS_KEY no Render).')
     try:
-        r = _SESS.post(url, json={'chave': chave, 'acao': 'catalogo_taxas', 'conta': conta}, timeout=(5, 25), allow_redirects=True)
-        r.raise_for_status()
-        dados = r.json()
+        dados = _post_planilha(url, {'chave': chave, 'acao': 'catalogo_taxas', 'conta': conta}, 25, tentativas=3)
     except (requests.RequestException, ValueError) as exc:
         raise FonteIndisponivel('Não consegui ler os impostos da planilha (%s).' % str(exc)[:80])
     if not isinstance(dados, dict) or dados.get('ok') is not True or dados.get('conta') != conta:

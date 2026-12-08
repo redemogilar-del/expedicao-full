@@ -346,5 +346,68 @@ class TestRotas(unittest.TestCase):
         self.assertIn('já foram geradas', r.get_json()['error'])
 
 
+def pdf_shopee_padrao(pedidos):
+    """Etiqueta padrão da Shopee como sai do UpSeller (08/12/2026): página A4, etiqueta no canto de cima, o nome "Shopee" é
+    desenho (não é texto), "Envio previsto", DANFE simplificado e NENHUM SKU."""
+    doc = fitz.open()
+    for sn in pedidos:
+        pg = doc.new_page(width=595, height=842)
+        pg.draw_rect(fitz.Rect(2, 2, 297, 405), width=0.8)
+        for y, t in ((14, 'DESTINATARIO'), (28, 'Cliente de Teste'), (44, 'Rua Exemplo, 40, Centro'), (70, 'CEP: 01000-000'), (84, 'Pedido: ' + sn),
+                     (120, 'MG2 -2'), (170, 'LMG-83'), (250, 'AGENCIA'), (290, 'BR260000000000Y'), (305, 'REMETENTE'), (315, 'Loja de Teste'),
+                     (335, 'CNPJ 26120812345678'), (350, 'Envio previsto: 08/12/2026'), (362, 'DANFE SIMPLIFICADO - ETIQUETA'),
+                     (375, '35261200000000000000550440000201661600955595')):
+            pg.insert_text((14, y), t, fontsize=8)
+    return doc.tobytes()
+
+
+class TestShopeePadrao(unittest.TestCase):
+    """Etiqueta da Shopee sem SKU no PDF: reconhece a Shopee pelo nº do pedido e usa os produtos buscados na loja."""
+    SN1, SN2 = '261208AR01HTB5', '261208BX02KUC6'
+
+    def setUp(self):
+        app_mod.app.config['TESTING'] = True
+        self.c = app_mod.app.test_client()
+        self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'})
+        self.pdf = pdf_shopee_padrao([self.SN1, self.SN2])
+        self.extras = {'0': {'itens': [{'sku': 'K!T_DR£N0_C@M!S@_1OO_1O', 'variacao': '', 'descricao': 'Kit Drenagem', 'qtd': 1}], 'coleta_dt': '2026-12-08T23:59'},
+                       '1': {'itens': [{'sku': '@CR_1O', 'variacao': 'Branco', 'descricao': 'Acrílico', 'qtd': 2}], 'coleta_dt': ''}}
+
+    def test_reconhece_shopee_sem_a_palavra_no_texto(self):
+        etqs = etiquetas.ler(self.pdf)
+        self.assertEqual([(e['plataforma'], e['conta'], e['pedido'], e['itens']) for e in etqs], [('SHOPEE', 'Shopee', self.SN1, []), ('SHOPEE', 'Shopee', self.SN2, [])])
+        self.assertEqual(etiquetas.pedido_shopee('CNPJ 26120812345678'), '')                 # só números e sem "Pedido:"
+        self.assertEqual(etiquetas.pedido_shopee('CNPJ 26120812345678 Pedido:\n261208AR01HTB5'), self.SN1)
+        self.assertEqual(etiquetas.plataforma('Envio: 48648402000 Despachar: sab 28/nov 261208AR01HTB5'), 'ML')
+
+    def test_produtos_da_shopee_entram_e_reordenam(self):
+        etqs = etiquetas.aplicar_extras(etiquetas.ler(self.pdf), self.extras)
+        self.assertEqual([(e['seq'], e['pagina'], e['grupo'], e['itens'][0]['sku'], e['itens'][0]['qtd']) for e in etqs],
+                         [(1, 1, 'ACR', 'ACR_10', 2), (2, 0, 'KIT', 'KIT_DRENO_CAMISA_100_10', 1)])
+        self.assertEqual(etqs[1]['coleta'], 'ter 08/12 23:59')
+
+    def test_item_invalido_nao_gera_etiqueta_pela_metade(self):
+        x = {'0': {'itens': [{'sku': 'A', 'qtd': 1}, {'sku': 'B', 'qtd': 0}]}}
+        self.assertTrue(all(not e['itens'] for e in etiquetas.aplicar_extras(etiquetas.ler(self.pdf), x)))
+
+    def test_sku_do_pdf_manda(self):
+        pdf = pdf_upseller([('SHOPEE', [('ACR_05 / Acrilico 5L', '', 1)]), ('ML', None)])
+        x = {str(p): {'itens': [{'sku': 'OUTRO', 'qtd': 9}]} for p in (0, 1)}
+        self.assertEqual([[i['sku'] for i in e['itens']] for e in etiquetas.aplicar_extras(etiquetas.ler(pdf), x)], [['ACR_05'], []])
+
+    def test_rotas_ler_gerar_e_pequena(self):
+        campos = lambda: {'arquivo': (io.BytesIO(self.pdf), 'e.pdf'), 'extras': json.dumps(self.extras)}
+        d = self.c.post('/api/etiquetas/ler', data=campos()).get_json()
+        self.assertEqual((d['resumo']['sem_sku'], [e['pagina'] for e in d['etiquetas']]), (0, [1, 0]))
+        with mock.patch.object(fontes, 'etiquetas_geradas_consultar', return_value={}), mock.patch.object(fontes, 'etiquetas_geradas_registrar') as reg:
+            r = self.c.post('/api/etiquetas/gerar', data=campos())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([(x['pedido'], x['skus']) for x in reg.call_args[0][0]], [(self.SN2, 'ACR_10 x2'), (self.SN1, 'KIT_DRENO_CAMISA_100_10 x1')])
+        doc = fitz.open(stream=r.data, filetype='pdf')
+        self.assertIn('DRENO', doc[1].get_text()); self.assertNotIn('VEIO', doc[0].get_text() + doc[1].get_text())
+        r = self.c.post('/api/etiquetas/pequena', data=campos())
+        self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
+
+
 if __name__ == '__main__':
     unittest.main()

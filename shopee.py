@@ -192,14 +192,45 @@ def pedidos_a_enviar(dias=30, status=STATUS_A_ENVIAR):
     return saida
 
 
-def detalhes(sns):
-    """{order_sn: pedido} com itens (get_order_detail, 50 por vez)."""
+def detalhes(sns, extras=''):
+    """{order_sn: pedido} com itens (get_order_detail, 50 por vez). `extras` = outros campos opcionais (',package_list')."""
     saida = {}
     for i in range(0, len(sns), 50):
         r = chamar('/api/v2/order/get_order_detail', {'order_sn_list': ','.join(sns[i:i + 50]),
-                                                     'response_optional_fields': 'item_list,total_amount,order_status,ship_by_date,create_time,fulfillment_flag'}) or {}
+                                                     'response_optional_fields': 'item_list,total_amount,order_status,ship_by_date,create_time,fulfillment_flag' + extras}) or {}
         for o in r.get('order_list') or []:
             saida[str(o.get('order_sn'))] = o
+    return saida
+
+
+def itens_etiqueta(sns):
+    """[{pedido, itens: [{sku, variacao, descricao, qtd}], coleta_dt, erro}] para a aba Etiquetas UpSeller: a etiqueta padrão
+    da Shopee não traz o SKU. Só leitura. Pedido dividido em pacotes fica sem itens: a etiqueta não diz o que vai em cada um."""
+    det = detalhes(sns, ',package_list')
+    saida = []
+    for sn in sns:
+        r = {'pedido': sn, 'itens': [], 'coleta_dt': '', 'erro': ''}
+        saida.append(r)
+        o = det.get(sn)
+        if not o:
+            r['erro'] = 'não encontrei este pedido na loja'
+            continue
+        prazo = _quando_dt(o.get('ship_by_date'))
+        r['coleta_dt'] = prazo.strftime('%Y-%m-%dT%H:%M') if prazo else ''
+        pacotes = len(o.get('package_list') or [])
+        if pacotes > 1:
+            r['erro'] = 'pedido dividido em %d pacotes: veja na Shopee o que vai em cada um' % pacotes
+            continue
+        for it in o.get('item_list') or []:
+            q = int(it.get('model_quantity_purchased') or 0)
+            if q > 0:
+                r['itens'].append({'sku': str(it.get('model_sku') or it.get('item_sku') or '').strip()[:100], 'variacao': str(it.get('model_name') or '')[:120],
+                                   'descricao': str(it.get('item_name') or '')[:200], 'qtd': q})
+        st = str(o.get('order_status') or '')
+        if not r['itens']:
+            r['erro'] = 'o pedido veio sem produtos'
+        elif st in ('CANCELLED', 'IN_CANCEL'):
+            r['erro'] = 'ATENÇÃO, o pedido está como "%s": confira antes de enviar' % STATUS_NOME[st]
     return saida
 
 
@@ -357,7 +388,7 @@ def taxas(validade=120):
     with _LOCK:
         if _TAXAS['dados'] is not None and time.monotonic() - _TAXAS['em'] < validade:
             return _TAXAS['dados']
-    resp = fontes._sheets_post({'acao': 'shopee_taxas'}, espera=45, falta='A planilha ainda não tem a tabela de taxas da Shopee (Apps Script V31 ou mais nova).')
+    resp = fontes._sheets_post({'acao': 'shopee_taxas'}, espera=45, tentativas=3, falta='A planilha ainda não tem a tabela de taxas da Shopee (Apps Script V31 ou mais nova).')
     faixas = []
     for f in resp.get('faixas') or []:
         f = list(f) + [0, None, 0][max(0, len(f) - 4):] if len(f) < 7 else list(f)

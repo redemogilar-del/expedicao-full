@@ -41,7 +41,7 @@ function atualizarForm(){
   const m = $('sModo').value, tit = POR_TITULO(m);
   $('sEscopoCaixa').hidden = tit || m === 'igual' || !$('sNovo').value.trim();
   $('sTermoRot').hidden = m === 'sem_todos'; $('sNovoCaixa').hidden = tit;
-  $('sTermoTxt').textContent = !tit ? 'SKU procurado' : m.endsWith('_exato') ? 'Título exato do anúncio' : m.endsWith('_comeca') ? 'Começo do título' : 'Palavras do título';
+  $('sTermoTxt').textContent = !tit ? 'SKU procurado' : m.endsWith('_exato') ? 'Título exato do anúncio' : m.endsWith('_comeca') ? 'Começo do título' : 'Palavras do título ou da variação';
   $('sTermo').placeholder = tit ? (m.endsWith('_exato') ? 'ex.: Granito Grafiato Branco 25kg' : m.endsWith('_comeca') ? 'ex.: Granito' : 'ex.: granito 25kg') : (m === 'igual' ? 'ex.: GRANITO_25kg' : (m === 'contem' ? 'ex.: SUPER_PRO M@RF (pedaços separados por espaço)' : 'ex.: GRANITO'));
   $('sBuscar').textContent = m === 'sem_todos' ? 'Ver todos sem SKU' : 'Buscar anúncios';
 }
@@ -245,7 +245,7 @@ async function baixarExcel(){
   if (!itens.length) { mensagem('Não há anúncios na lista para baixar.', 'erro'); return; }
   $('sExcel').disabled = true;
   try {
-    const busca = REGRA ? ({igual: 'SKU igual a ', contem: 'SKU contém ', comeca: 'SKU começa com ', tit_contem: 'Título contém ', tit_exato: 'Título exato ', tit_comeca: 'Título começa com ', sem_contem: 'Sem SKU, título contém ', sem_exato: 'Sem SKU, título exato ', sem_comeca: 'Sem SKU, título começa com ', sem_todos: 'Todos sem SKU'}[REGRA.modo] || '') + (REGRA.modo === 'sem_todos' ? '' : REGRA.termo) : '';
+    const busca = REGRA ? ({igual: 'SKU igual a ', contem: 'SKU contém ', comeca: 'SKU começa com ', tit_contem: 'Título ou variação contém ', tit_exato: 'Título exato ', tit_comeca: 'Título começa com ', sem_contem: 'Sem SKU, título ou variação contém ', sem_exato: 'Sem SKU, título exato ', sem_comeca: 'Sem SKU, título começa com ', sem_todos: 'Todos sem SKU'}[REGRA.modo] || '') + (REGRA.modo === 'sem_todos' ? '' : REGRA.termo) : '';
     const filtro = $('sFiltro').value.trim(), semPal = $('sFiltroNao').value.trim();
     const r = await fetch('/api/skus/exportar', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({itens, busca: busca + (filtro ? ' | filtro do título/variação: ' + filtro : '') + (semPal ? ' | sem as palavras: ' + semPal : '')})});
     if (r.status === 401) { location.href = '/login'; return; }

@@ -211,10 +211,27 @@ def _erro_etiquetas(exc):
 
 @app.post('/api/etiquetas/ler')
 def api_etiquetas_ler():
-    """Lê o PDF do UpSeller: uma etiqueta por página, com SKUs e quantidades do rodapé. Nada é gravado."""
+    """Lê o PDF do UpSeller: uma etiqueta por página, com SKUs e quantidades do rodapé. Nada é gravado.
+    Com `extras` (os produtos achados na Shopee), devolve a lista já completa e na ordem em que o PDF vai sair."""
     try:
-        etqs = etiquetas.ler(_pdf_etiquetas())
+        etqs = etiquetas.aplicar_extras(etiquetas.ler(_pdf_etiquetas()), _extras_etiquetas())
         return jsonify(ok=True, etiquetas=etqs, resumo=etiquetas.resumo(etqs))
+    except Exception as exc:
+        return _erro_etiquetas(exc)
+
+
+MAX_PEDIDOS_SHOPEE_ETIQUETA = 50
+
+
+@app.post('/api/etiquetas/shopee')
+def api_etiquetas_shopee():
+    """Produtos (SKU e quantidade) e prazo dos pedidos da Shopee cuja etiqueta veio sem SKU. SOMENTE LEITURA."""
+    try:
+        c = request.get_json(silent=True) or {}
+        lista = c.get('pedidos')
+        if not isinstance(lista, list) or not 1 <= len(lista) <= MAX_PEDIDOS_SHOPEE_ETIQUETA or not all(shopee.numero_valido(x) for x in lista):
+            raise envios.ArquivoInvalido('Envie de 1 a %d números de pedido da Shopee.' % MAX_PEDIDOS_SHOPEE_ETIQUETA)
+        return jsonify(ok=True, somente_leitura=True, info=shopee.itens_etiqueta(list(dict.fromkeys(str(x).strip().upper() for x in lista))))
     except Exception as exc:
         return _erro_etiquetas(exc)
 
@@ -250,20 +267,22 @@ MIN_AUTORIZA_NOME, MIN_AUTORIZA_MOTIVO = 2, 3
 _RE_IMPRESSO = re.compile(r'^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$')
 
 
-def _form_etiquetas():
-    """Lê o PDF, os extras da tela (conta/pedido/coleta do ML) e a data/hora da impressão (a da tela, para os dois
-    arquivos saírem com a mesma; sem ela, a do servidor no horário de Brasília)."""
-    dados = _pdf_etiquetas()
+def _extras_etiquetas():
     try:
         extras = json.loads(request.form.get('extras') or '{}')
     except ValueError:
         extras = {}
-    if not isinstance(extras, dict):
-        extras = {}
+    return extras if isinstance(extras, dict) else {}
+
+
+def _form_etiquetas():
+    """Lê o PDF, os extras da tela (conta/pedido/coleta do ML, produtos da Shopee) e a data/hora da impressão (a da tela, para os dois
+    arquivos saírem com a mesma; sem ela, a do servidor no horário de Brasília)."""
+    dados = _pdf_etiquetas()
     impresso = (request.form.get('impresso') or '').strip()
     if not _RE_IMPRESSO.match(impresso):
         impresso = datetime.now(FUSO).strftime('%d/%m/%Y %H:%M')
-    etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), extras, (request.form.get('hora') or '').strip())
+    etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), _extras_etiquetas(), (request.form.get('hora') or '').strip())
     try:
         pular = {int(x) for x in json.loads(request.form.get('pular') or '[]')}
     except (ValueError, TypeError):

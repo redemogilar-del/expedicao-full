@@ -7,8 +7,8 @@ const el = (tag, props, ...filhos) => {
   for (const f of filhos) if (f !== null && f !== undefined) e.append(f instanceof Node ? f : String(f));
   return e;
 };
-const LOTE_ML = 20, CHAVE_HORA = 'exp_etq_hora';
-let AVISO_ML = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
+const LOTE_ML = 20, LOTE_SHOPEE = 50, CHAVE_HORA = 'exp_etq_hora';
+let AVISO_ML = '', AVISO_SHOPEE = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
 let AUT = null, PULAR = [];     // autorização de reimpressão (nome + motivo) ou páginas a pular ("só as novas"); valem para UMA geração
 
 function mensagem(texto, tipo){ const m = $('eMsg'); m.textContent = texto || ''; m.hidden = !texto; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
@@ -48,19 +48,44 @@ const alvo = $('eSoltar');
 ['dragleave', 'drop'].forEach(ev => alvo.addEventListener(ev, e => { e.preventDefault(); alvo.classList.remove('sobre'); }));
 alvo.addEventListener('drop', e => escolher(e.dataTransfer.files[0]));
 
-// ---------- fluxo: ler -> Mercado Livre -> gerar ----------
+// ---------- fluxo: ler -> Shopee (SKU) -> Mercado Livre -> gerar ----------
 async function processar(){
-  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = ''; AUT = null; PULAR = []; $('eAut').hidden = true;
+  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = ''; AVISO_SHOPEE = ''; AUT = null; PULAR = []; $('eAut').hidden = true;
   try {
     progresso('Lendo as etiquetas do PDF…', 5);
     const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario()}));
     ETQS = d.etiquetas;
     desenhar(d.resumo);
+    await buscarShopee();
     await buscarMl();
     await gerar();
   } catch (e) {
     progresso(null); mensagem(e.message, 'erro');
   } finally { OCUPADO = false; }
+}
+
+// A etiqueta padrão da Shopee não traz o SKU: busca os produtos pelo nº do pedido e relê a lista já na ordem certa.
+async function buscarShopee(){
+  const semItens = ETQS.filter(e => e.plataforma === 'SHOPEE' && !e.itens.length);
+  const pedidos = [...new Set(semItens.map(e => e.pedido).filter(Boolean))];
+  if (!pedidos.length) return;
+  const porPedido = {};
+  for (let i = 0; i < pedidos.length; i += LOTE_SHOPEE) {
+    progresso('Buscando os SKUs na Shopee… ' + i + ' de ' + pedidos.length, 8);
+    let erro = null;
+    for (let n = 0; n < 3; n++) {
+      try { for (const x of (await json('/api/etiquetas/shopee', {pedidos: pedidos.slice(i, i + LOTE_SHOPEE)})).info) porPedido[x.pedido] = x; erro = null; break; }
+      catch (e) { erro = e; await new Promise(r => setTimeout(r, 1500 * (n + 1))); }
+    }
+    if (erro) { AVISO_SHOPEE = 'Não consegui buscar os SKUs na Shopee: ' + erro.message; break; }
+  }
+  for (const e of semItens) { const x = porPedido[e.pedido]; if (x) EXTRAS[e.pagina] = {itens: x.itens, coleta_dt: x.coleta_dt}; }
+  const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario({extras: JSON.stringify(EXTRAS)})}));
+  ETQS = d.etiquetas;
+  for (const e of ETQS) { const x = e.plataforma === 'SHOPEE' && EXTRAS[e.pagina] ? porPedido[e.pedido] : null; if (x) { e.coleta_dt = x.coleta_dt; e.erro_shopee = x.erro; } }
+  const comErro = Object.values(porPedido).filter(x => x.erro);
+  if (comErro.length) AVISO_SHOPEE = (AVISO_SHOPEE + ' Shopee: ' + comErro.map(x => x.pedido + ' (' + x.erro + ')').join(' · ') + '.').trim();
+  desenhar(d.resumo);
 }
 
 async function buscarMl(){
@@ -145,7 +170,7 @@ async function gerar(){
   }
   const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba Etiquetas geradas). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
-  const atencao = barradas + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU no PDF (estão no fim). ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
+  const atencao = barradas + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
   if (BARRADAS) pedirAutorizacao(true);
 }
@@ -202,7 +227,7 @@ function desenhar(resumo){
     card(resumo.etiquetas, 'etiquetas');
     for (const [p, n] of Object.entries(resumo.por_plataforma)) card(n, {ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[p] || 'Outra');
     card(resumo.varios_produtos, 'com mais de um produto');
-    if (resumo.sem_sku) card(resumo.sem_sku, 'sem SKU no PDF (vão no fim)', true);
+    if (resumo.sem_sku) card(resumo.sem_sku, 'sem SKU (vão no fim)', true);
   }
   const corpo = $('eCorpo'); corpo.replaceChildren();
   let grupo = null;
@@ -211,7 +236,7 @@ function desenhar(resumo){
     const skus = e.itens.length ? el('div', {}, ...e.itens.map(i => el('div', {}, el('b', {}, i.sku), i.variacao ? ' (' + i.variacao + ')' : ''))) : el('span', {class: 'erro'}, 'SKU não veio no PDF');
     const qtds = el('div', {}, ...e.itens.map(i => el('div', {}, i.qtd > 1 ? el('b', {}, i.qtd) : String(i.qtd))));
     const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && e.plataforma === 'ML' ? ' · ' + e.conta : '');
-    const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null);
+    const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null, e.erro_shopee ? el('div', {class: 'erro pequeno'}, 'Shopee: ' + e.erro_shopee) : null);
     corpo.append(el('tr', {}, el('td', {}, el('b', {}, e.seq)), el('td', {}, e.grupo), el('td', {}, skus), el('td', {}, qtds), el('td', {}, plat), el('td', {}, ped), el('td', {}, coletaTexto(e)), el('td', {}, e.pagina + 1)));
   }
   $('eResultado').hidden = false;

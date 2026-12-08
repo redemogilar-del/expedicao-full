@@ -150,6 +150,17 @@ def titulo_casa(titulo, modo, termo):
     return all(p in a for p in t.split())      # contém: todas as palavras, em qualquer ordem
 
 
+def local_casa(item, var_id, modo, termo):
+    """O anúncio (var_id None) ou a variação casa com a busca por título? Em "contém", cada palavra pode estar no título OU na
+    variação ("laje cinza" = título com "laje" + variação Cinza; só essa variação entra). "Exato" e "começa com": só o título."""
+    titulo = str(item.get('title') or '')
+    if modo.endswith('_contem') and var_id is not None:
+        for v in item.get('variations') or []:
+            if isinstance(v, dict) and v.get('id') == var_id:
+                titulo += ' ' + ' '.join(str(c.get('value_name') or '') for c in v.get('attribute_combinations') or [] if isinstance(c, dict))
+    return titulo_casa(titulo, modo, termo)
+
+
 def trocar(valor, modo, termo, novo, escopo):
     """SKU novo para `valor`, ou None se `valor` não casa com a regra (ver `casa_sku`). "Só o trecho" troca o trecho
     escrito igual ao digitado (maiúsculas não importam); se ele só aparece disfarçado, o SKU não entra."""
@@ -249,13 +260,13 @@ def _valida_novo(n):
 
 def _achados_por_titulo(item, regra):
     modo, termo, novo, _escopo = regra
-    if not titulo_casa(item.get('title'), modo, termo):
-        return []
     pode = item.get('status') in ATIVOS
     if len(novo) > MAX_SKU:
         return []
     saida = []
     for loc in (locais_sem_sku(item) if modo in MODOS_SEM_SKU else locais_titulo(item)):
+        if not local_casa(item, loc['variacao'], modo, termo):
+            continue
         aviso = 'Os dois campos de SKU do anúncio são diferentes (%s / %s).' % (loc['scf'], loc['attr']) if loc['scf'] and loc['attr'] and loc['scf'] != loc['attr'] else ''
         saida.append({'mlb': item['id'], 'titulo': str(item.get('title') or '')[:120], 'status': str(item.get('status') or ''), 'variacao': loc['variacao'], 'variacao_nome': nome_variacao(item, loc['variacao']),
                       'sku_atual': loc['scf'] or loc['attr'], 'sku_novo': novo, 'aviso': aviso, 'permitido': pode,
@@ -511,7 +522,7 @@ def _corpo(mudancas, item):
 def diagnosticar(conta, mlb):
     """Somente leitura: o que o Mercado Livre guarda de SKU e de fotos num anúncio, e se a varredura enxergou o mesmo."""
     tk = fontes.token(conta)
-    completo = fontes._ml(tk, '/items/' + mlb)
+    completo = fontes.item_com_sku(tk, mlb)
     if not isinstance(completo, dict) or str(completo.get('id')) != mlb:
         raise Bloqueio('A API não retornou este anúncio.')
     if str(completo.get('seller_id')) != str(fontes._vendedor(conta, tk)):
@@ -575,7 +586,7 @@ def _motivo_recusa(texto):
 def _o_que_esta_repetido(tk, mlb):
     """Somente leitura, só para explicar uma recusa 'attributes.duplicated': atributos que aparecem 2x no anúncio (ou nas variações) e o produto do usuário. Nunca falha."""
     try:
-        item = fontes._ml(tk, '/items/' + mlb)
+        item = fontes.item_com_sku(tk, mlb)
         if not isinstance(item, dict):
             return ''
         partes = []
@@ -599,7 +610,7 @@ def trocar_item(conta, tk, vendedor, mlb, alvos, regra):
     """Troca o SKU dos locais `alvos` [(variacao, sku_visto, sku_novo_individual)] de um anúncio. Devolve um dicionário de resultado."""
     r = {'mlb': mlb, 'status': 'PULADO', 'mensagem': '', 'trocas': []}
     try:
-        item = fontes._ml(tk, '/items/' + mlb)
+        item = fontes.item_com_sku(tk, mlb)
         if not isinstance(item, dict) or str(item.get('id')) != mlb:
             raise Bloqueio('A API não retornou este anúncio.')
         if str(item.get('seller_id')) != str(vendedor):
@@ -608,14 +619,14 @@ def trocar_item(conta, tk, vendedor, mlb, alvos, regra):
             raise Bloqueio('Anúncio %s: não dá para alterar.' % (item.get('status') or 'sem status'))
         sem, por_titulo = regra[0] in MODOS_SEM_SKU, regra[0] in MODOS_TITULO
         por_linha = sku_por_linha(regra)                      # o SKU novo vem de cada linha
-        if (sem or por_titulo) and not titulo_casa(item.get('title'), regra[0], regra[1]):
-            raise Bloqueio('O título do anúncio mudou e não casa mais com a busca. Busque de novo.')
         atuais = {l['variacao']: l for l in (locais_sem_sku(item) if sem else locais_titulo(item) if por_titulo else locais(item))}
         mudancas, previstos = [], []
         for var, visto, individual in alvos:
             loc = atuais.get(var)
             if loc is None:
                 raise Bloqueio('Este anúncio já tem SKU (ou mudou) desde que você viu. Busque de novo.' if sem else 'O SKU deste anúncio mudou desde que você viu. Busque de novo.')
+            if (sem or por_titulo) and not local_casa(item, var, regra[0], regra[1]):
+                raise Bloqueio('O título ou a variação do anúncio mudou e não casa mais com a busca. Busque de novo.')
             if por_titulo and visto != (loc['scf'] or loc['attr']):
                 raise Bloqueio('O SKU mudou no Mercado Livre desde que você viu (agora: %s). Busque de novo.' % ((loc['scf'] or loc['attr']) or 'sem SKU'))
             if not sem and not por_titulo and visto not in (loc['scf'], loc['attr']):
@@ -648,7 +659,7 @@ def trocar_item(conta, tk, vendedor, mlb, alvos, regra):
         if not resp.ok:
             r.update(status='ERRO', mensagem='O Mercado Livre recusou a troca (HTTP %s): %s' % (resp.status_code, _motivo_recusa(resp.text)) + (_o_que_esta_repetido(tk, mlb) if 'attributes.duplicated' in resp.text else ''))
             return r
-        relido = fontes._ml(tk, '/items/' + mlb)
+        relido = fontes.item_com_sku(tk, mlb)
         conf = {l['variacao']: l for l in locais(relido)}      # (locais sem SKU não aparecem aqui; um SKU novo aparece)
         tudo_ok = True
         for var, loc, mud in previstos:

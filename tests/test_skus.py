@@ -30,6 +30,12 @@ class FakeML:
         }
         self.puts, self.recusa, self.ignora = [], False, False
 
+    def _como_o_ml(self, item, params):
+        """Como no ML de verdade: sem include_attributes=all as variações vêm sem os atributos (e sem o SELLER_SKU)."""
+        if (params or {}).get('include_attributes') == 'all' or not item.get('variations'):
+            return item
+        return dict(item, variations=[{k: x for k, x in v.items() if k != 'attributes'} for v in item['variations']])
+
     def ml(self, tk, caminho, params=None):
         if caminho.endswith('/items/search'):
             if params.get('scroll_id') == 'FIM':
@@ -39,9 +45,9 @@ class FakeML:
                 ids = ids[:1]
             return {'results': ids, 'scroll_id': 'FIM', 'paging': {'total': len([1 for x in self.itens.values() if not params.get('status') or x['status'] == params['status']])}}
         if caminho == '/items':
-            return [{'code': 200, 'body': self.itens[i]} for i in params['ids'].split(',')]
+            return [{'code': 200, 'body': self._como_o_ml(self.itens[i], params)} for i in params['ids'].split(',')]
         if caminho.startswith('/items/'):
-            return self.itens[caminho.split('/')[-1]]
+            return self._como_o_ml(self.itens[caminho.split('/')[-1]], params)
         raise RuntimeError('rota inesperada ' + caminho)
 
     def put(self, url, json=None, **kw):
@@ -396,6 +402,28 @@ class TestBuscaPorTitulo(unittest.TestCase):
         self.assertEqual(self.fake.puts, [])
         self.assertEqual([a['mlb'] for a in self.buscar('tit_comeca', 'aluminizada')['achados']], ['MLB300000002'])
         self.assertEqual([a['mlb'] for a in self.buscar('tit_exato', 'manta asfaltica aluminizada 10m')['achados']], ['MLB300000001'])
+
+    def _cores(self):
+        for v, cor in zip(self.fake.itens['MLB300000003']['variations'], ('Cinza Médio', 'Branco', 'Cinza')):
+            v['attribute_combinations'] = [{'id': 'COLOR', 'name': 'Cor', 'value_name': cor}]
+
+    def test_contem_procura_no_titulo_e_na_variacao(self):
+        self._cores()
+        acha = lambda modo, termo: [(a['mlb'][-1], a['variacao']) for a in self.buscar(modo, termo)['achados']]
+        self.assertEqual(acha('tit_contem', 'cinza'), [('3', 31), ('3', 33)])                  # só na variação
+        self.assertEqual(acha('tit_contem', 'medio MANTA'), [('3', 31)])                       # uma palavra em cada lugar
+        self.assertEqual(acha('tit_contem', 'variacoes'), [('3', 31), ('3', 32), ('3', 33)])   # só no título: todas as variações
+        self.assertEqual(acha('sem_contem', 'manta branco'), [('3', 32)])
+        self.assertEqual(acha('tit_contem', 'cor'), [])                                        # "Cor:" é o nome do campo, não conta
+        self.assertEqual(acha('tit_comeca', 'cinza'), [])
+
+    def test_troca_so_a_variacao_que_casa(self):
+        self._cores()
+        r = self.aplicar([{'mlb': 'MLB300000003', 'variacao': 33, 'sku_visto': 'VAR_C', 'sku_novo': 'CINZA_1'}], termo='manta cinza')['resultados'][0]
+        self.assertEqual(r['status'], 'OK')
+        r = self.aplicar([{'mlb': 'MLB300000003', 'variacao': 32, 'sku_visto': '', 'sku_novo': 'X'}], termo='manta cinza')['resultados'][0]
+        self.assertEqual(r['status'], 'PULADO')
+        self.assertEqual(len(self.fake.puts), 1)
 
     def test_grava_sku_digitado_em_quem_tem_e_em_quem_nao_tem(self):
         d = self.aplicar([{'mlb': 'MLB300000001', 'variacao': None, 'sku_visto': 'MANTA_10', 'sku_novo': 'MANTA_NOVA'}, {'mlb': 'MLB300000002', 'variacao': None, 'sku_visto': '', 'sku_novo': 'MANTA_5'}])

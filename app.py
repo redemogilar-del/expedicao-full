@@ -46,7 +46,7 @@ app.config.update(
 USUARIO = os.environ.get('EXP_LOGIN_USER', '')
 SENHA_HASH = os.environ.get('EXP_LOGIN_PASSWORD_HASH', '')
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True)]
+ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True)]
 
 
 def _configurado():
@@ -142,7 +142,12 @@ def perguntas_pagina():
 
 @app.get('/etiquetas')
 def etiquetas_pagina():
-    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas', max_paginas=etiquetas.MAX_PAGINAS)
+    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas', max_paginas=etiquetas.MAX_PAGINAS, elisson=False)
+
+
+@app.get('/etiquetas-elisson')
+def etiquetas_elisson_pagina():
+    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas-elisson', max_paginas=etiquetas.MAX_PAGINAS, elisson=True)
 
 
 @app.get('/vendas')
@@ -307,7 +312,7 @@ def api_etiquetas_pequena():
         _, etqs, impresso = _form_etiquetas()
         pdf = etiquetas.gerar_pequena(etqs, impresso)
         log.info('ETIQUETAS pequenas 40x40 geradas: %d vendas', len(etqs))
-        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo('pequena_reimpressao' if request.form.get('reimpressao') == '1' else 'pequena', impresso))
+        return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo(('elisson_' if request.form.get('prefixo') == 'elisson' else '') + ('pequena_reimpressao' if request.form.get('reimpressao') == '1' else 'pequena'), impresso))
     except Exception as exc:
         return _erro_etiquetas(exc)
 
@@ -319,36 +324,56 @@ def api_etiquetas_gerar():
     Antes, consulta na planilha (aba 'Etiquetas geradas') se alguma etiqueta já foi gerada. Se foi, só gera com
     `autorizado_por` + `motivo` (senão responde 409 com a lista das repetidas). Depois de montar o PDF anota cada
     etiqueta na planilha; se a planilha falhar, o PDF não é entregue (nada sai sem registro). Nada muda no ML/UpSeller."""
+    return _gerar_etiquetas(False)
+
+
+@app.post('/api/etiquetas-elisson/gerar')
+def api_etiquetas_elisson_gerar():
+    """Igual à aba UpSeller, mas com histórico PRÓPRIO (aba 'Etiquetas Elisson' da planilha) e a reimpressão exige também
+    `reimpresso_por` (quem está reimprimindo), além de `autorizado_por` e `motivo`. Data e hora ficam anotadas em cada linha."""
+    return _gerar_etiquetas(True)
+
+
+def _gerar_etiquetas(elisson):
     try:
         dados, etqs, impresso = _form_etiquetas()
         quem = ' '.join((request.form.get('autorizado_por') or '').split())[:80]
         motivo = ' '.join((request.form.get('motivo') or '').split())[:300]
+        resp_reimp = ' '.join((request.form.get('reimpresso_por') or '').split())[:80] if elisson else ''
+        consulta = fontes.etiquetas_elisson_consultar if elisson else fontes.etiquetas_geradas_consultar
+        registra = fontes.etiquetas_elisson_registrar if elisson else fontes.etiquetas_geradas_registrar
         chaves = [{'pedido': e.get('pedido') or '', 'envio': e.get('envio') or '', 'upseller': e.get('upseller') or ''} for e in etqs]
         consultar = [i for i, k in enumerate(chaves) if any(k.values())]
-        achados = fontes.etiquetas_geradas_consultar([chaves[i] for i in consultar]) if consultar else {}
+        achados = consulta([chaves[i] for i in consultar]) if consultar else {}
         repetidas = {consultar[i]: v for i, v in achados.items()}
-        if repetidas and (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO):
+        faltam = (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO or (elisson and len(resp_reimp) < MIN_AUTORIZA_NOME))
+        if repetidas and faltam:
             lista = [dict(v, pagina=etqs[i]['pagina'], seq=etqs[i].get('seq'), pedido=etqs[i].get('pedido') or '', envio=etqs[i].get('envio') or '',
                           conta=etqs[i].get('conta') or '', skus=', '.join(x['sku'] for x in etqs[i].get('itens') or []))
                      for i, v in sorted(repetidas.items())]
-            erro = ('%d de %d etiqueta(s) já foram geradas antes. Para gerar de novo, escreva quem autoriza e o motivo, '
-                    'ou gere só as novas.' % (len(lista), len(etqs)))
-            if repetidas and (quem or motivo):
-                erro = 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).'
+            erro = ('%d de %d etiqueta(s) já foram geradas antes. Para gerar de novo, escreva %squem autoriza e o motivo, '
+                    'ou gere só as novas.' % (len(lista), len(etqs), 'quem está reimprimindo, ' if elisson else ''))
+            if quem or motivo or resp_reimp:
+                erro = ('Para gerar de novo, escreva o seu nome (quem reimprime), o nome de quem autoriza e o motivo (2 letras ou mais nos nomes, 3 no motivo).'
+                        if elisson else 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).')
             return jsonify(ok=False, error=erro, repetidas=lista, total=len(etqs)), 409
         pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1', impresso=impresso)
-        nome = _nome_arquivo('grande_reimpressao' if repetidas else 'grande', impresso)
+        nome = _nome_arquivo(('elisson_' if elisson else '') + ('grande_reimpressao' if repetidas else 'grande'), impresso)
         regs = []
         for i, e in enumerate(etqs):
             if not any(chaves[i].values()):
                 continue
             reimp = i in repetidas
-            regs.append(dict(chaves[i], tipo='REIMPRESSAO' if reimp else 'GERADA', conta=e.get('conta') or '', plataforma=e.get('plataforma') or '',
-                             skus=', '.join('%s x%s' % (x['sku'], x['qtd']) for x in e.get('itens') or [])[:300], arquivo=nome,
-                             autorizado_por=quem if reimp else '', motivo=motivo if reimp else ''))
+            reg = dict(chaves[i], tipo='REIMPRESSAO' if reimp else 'GERADA', conta=e.get('conta') or '', plataforma=e.get('plataforma') or '',
+                       skus=', '.join('%s x%s' % (x['sku'], x['qtd']) for x in e.get('itens') or [])[:300], arquivo=nome,
+                       autorizado_por=quem if reimp else '', motivo=motivo if reimp else '')
+            if elisson:
+                reg['reimpresso_por'] = resp_reimp if reimp else ''
+            regs.append(reg)
         if regs:
-            fontes.etiquetas_geradas_registrar(regs)
-        log.info('ETIQUETAS geradas: %d (reimpressas com autorização: %d%s)', len(etqs), len(repetidas), ', por ' + quem if repetidas else '')
+            registra(regs)
+        log.info('ETIQUETAS%s geradas: %d (reimpressas com autorização: %d%s)', ' ELISSON' if elisson else '', len(etqs), len(repetidas),
+                 ', por %s, autorizado por %s' % (resp_reimp or '-', quem) if repetidas else '')
         resp = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
         resp.headers['X-Etiquetas-Reimpressas'] = str(len(repetidas))
         resp.headers['X-Etiquetas-Sem-Registro'] = str(len(etqs) - len(regs))

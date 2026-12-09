@@ -409,5 +409,42 @@ class TestShopeePadrao(unittest.TestCase):
         self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
 
 
+class TestEtiquetasElisson(TestRotas):
+    """Aba Etiquetas Elisson: mesma geração, histórico próprio e reimpressão exige quem reimprime + quem autoriza + motivo."""
+    def setUp(self):
+        super().setUp()
+        self.elisson = PlanilhaGeradas()
+        for nome in ('etiquetas_elisson_consultar', 'etiquetas_elisson_registrar'):
+            p = mock.patch.object(fontes, nome, side_effect=getattr(self.elisson, nome.rsplit('_', 1)[1]))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _ger(self, **campos):
+        return self.c.post('/api/etiquetas-elisson/gerar', data=dict(campos, arquivo=(io.BytesIO(self.pdf), 'etq.pdf'), impresso='09/12/2026 10:00'))
+
+    def test_pagina_e_menu(self):
+        html = self.c.get('/etiquetas-elisson').get_data(as_text=True)
+        self.assertIn('Etiquetas Elisson', html)
+        self.assertIn('href="/etiquetas-elisson"', self.c.get('/etiquetas').get_data(as_text=True))
+
+    def test_historico_proprio_e_bloqueio(self):
+        r = self._ger()
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('elisson_grande_', r.headers['Content-Disposition'])
+        self.assertEqual((len(self.elisson.linhas), len(self.planilha.linhas)), (5, 0))     # não toca no histórico da UpSeller
+        self.assertEqual(self._ger().status_code, 409)
+        r = self._ger(autorizado_por='Maria', motivo='rasgou')                              # falta quem reimprime
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(len(self.elisson.linhas), 5)
+
+    def test_reimpressao_grava_quem_reimprimiu_e_quem_autorizou(self):
+        self._ger()
+        r = self._ger(autorizado_por='Maria Souza', motivo='rasgou na impressora', reimpresso_por='Elisson')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '5')
+        novas = self.elisson.linhas[5:]
+        self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['reimpresso_por'] == 'Elisson' and x['autorizado_por'] == 'Maria Souza' for x in novas))
+
+
 if __name__ == '__main__':
     unittest.main()

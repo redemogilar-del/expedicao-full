@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block titulo %}Etiquetas UpSeller — Expedição Mogilar{% endblock %}
+{% block titulo %}{{ 'Etiquetas Elisson' if elisson else 'Etiquetas UpSeller' }} — Expedição Mogilar{% endblock %}
 {% block corpo %}
-<h1>Etiquetas UpSeller</h1>
-<p class="suave">Anexe o PDF de etiquetas baixado do UpSeller. O painel devolve um PDF novo, 10x15, com <b>metade a etiqueta original</b> e <b>metade o SKU grande</b> (em letras normais), a quantidade em destaque e cada produto separado. As etiquetas saem em <b>ordem alfabética de SKU</b>, agrupadas pela família (começo do SKU), com a numeração da sequência. Junto sai um <b>segundo PDF com etiquetas pequenas 40x40</b>: 2 por venda (uma para colar DENTRO e outra FORA da embalagem), na mesma ordem e numeração, só com SKU e quantidade bem grandes, para conferir quando houver devolução. Todas as etiquetas trazem a data e a hora da impressão. Os arquivos saem como <b>grande_data_hora</b> e <b>pequena_data_hora</b>. Cada etiqueta gerada fica anotada na planilha (aba <b>Etiquetas geradas</b>). Se uma etiqueta já foi gerada antes, ela fica barrada (as outras saem normalmente) e só sai de novo com a autorização de alguém (nome e motivo, também anotados). Nada é alterado no UpSeller, no Mercado Livre nem na Shopee.</p>
+<h1>{{ 'Etiquetas Elisson' if elisson else 'Etiquetas UpSeller' }}</h1>
+<div id="eRaiz" data-elisson="{{ '1' if elisson else '0' }}" hidden></div>
+{% if elisson %}<p class="aviso"><b>Área exclusiva do Elisson.</b> Funciona igual à aba Etiquetas UpSeller, mas com histórico próprio (aba <b>Etiquetas Elisson</b> da planilha). Etiqueta já impressa por aqui fica <b>barrada</b>: para reimprimir é preciso informar <b>quem está reimprimindo</b>, <b>quem autorizou</b> e o <b>motivo</b>. Esses nomes, a data e a hora ficam anotados na planilha.</p>{% endif %}
+<p class="suave">Anexe o PDF de etiquetas baixado do UpSeller. O painel devolve um PDF novo, 10x15, com <b>metade a etiqueta original</b> e <b>metade o SKU grande</b> (em letras normais), a quantidade em destaque e cada produto separado. As etiquetas saem em <b>ordem alfabética de SKU</b>, agrupadas pela família (começo do SKU), com a numeração da sequência. Junto sai um <b>segundo PDF com etiquetas pequenas 40x40</b>: 2 por venda (uma para colar DENTRO e outra FORA da embalagem), na mesma ordem e numeração, só com SKU e quantidade bem grandes, para conferir quando houver devolução. Todas as etiquetas trazem a data e a hora da impressão. Os arquivos saem como <b>grande_data_hora</b> e <b>pequena_data_hora</b>. Cada etiqueta gerada fica anotada na planilha (aba <b>{{ 'Etiquetas Elisson' if elisson else 'Etiquetas geradas' }}</b>). Se uma etiqueta já foi gerada antes, ela fica barrada (as outras saem normalmente) e só sai de novo com a autorização de alguém (nome e motivo, também anotados). Nada é alterado no UpSeller, no Mercado Livre nem na Shopee.</p>
 
 <section class="cartao">
   <div class="passo">
@@ -29,6 +31,7 @@
     <table><thead><tr><th>Nº</th><th>SKU(s)</th><th>Pedido</th><th>Gerada antes em</th><th>Pág. no PDF</th></tr></thead><tbody id="eAutCorpo"></tbody></table>
   </div>
   <div class="barra">
+    {% if elisson %}<label class="inline-campo">Quem está reimprimindo <input type="text" id="eAutResp" maxlength="80" autocomplete="name" placeholder="Seu nome"></label>{% endif %}
     <label class="inline-campo">Quem autoriza <input type="text" id="eAutNome" maxlength="80" autocomplete="name" placeholder="Nome"></label>
     <label class="inline-campo">Motivo <input type="text" id="eAutMotivo" maxlength="300" size="40" placeholder="Ex.: etiqueta rasgou na impressora"></label>
   </div>

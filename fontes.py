@@ -846,6 +846,27 @@ def etiquetas_geradas_registrar(registros):
     return {'gravados': int(dados.get('gravados') or 0)}
 
 
+_FALTA_ELISSON = ('A planilha ainda não tem o registro das Etiquetas Elisson (arquivo apps_script/etiquetas_elisson.gs). '
+                  'Falta colar no Apps Script e publicar uma Nova versão. Sem isso as etiquetas não são geradas.')
+
+
+def etiquetas_elisson_consultar(itens):
+    """Igual a `etiquetas_geradas_consultar`, mas olha só a aba 'Etiquetas Elisson' (histórico próprio). Só leitura."""
+    dados = _sheets_post({'acao': 'etiquetas_elisson_consultar', 'itens': itens}, espera=45, falta=_FALTA_ELISSON)
+    saida = {}
+    for k, v in (dados.get('achados') or {}).items():
+        if isinstance(v, dict) and str(k).isdigit() and int(k) < len(itens):
+            saida[int(k)] = {c: str(v.get(c) if v.get(c) is not None else '')[:120] for c in ('primeira', 'ultima', 'reimpresso_por', 'autorizado_por', 'motivo')}
+            saida[int(k)]['vezes'] = int(_numero(v.get('vezes')) or 1)
+    return saida
+
+
+def etiquetas_elisson_registrar(registros):
+    """Anota na aba 'Etiquetas Elisson' cada etiqueta gerada (GERADA ou REIMPRESSAO com quem reimprimiu, quem autorizou e o motivo)."""
+    dados = _sheets_post({'acao': 'etiquetas_elisson_registrar', 'registros': registros}, espera=45, falta=_FALTA_ELISSON)
+    return {'gravados': int(dados.get('gravados') or 0)}
+
+
 MOTIVOS_PAUSA = {'FALTA_ESTOQUE': 'Falta de estoque', 'DESCONTINUADO': 'Produto descontinuado'}
 _FALTA_PAUSAS = 'A planilha ainda não tem o trecho das pausas por SKU (V30 do Apps Script, ou o arquivo apps_script/pausas_sku.gs). Falta colocar no Apps Script.'
 

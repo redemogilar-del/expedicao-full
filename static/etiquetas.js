@@ -7,6 +7,7 @@ const el = (tag, props, ...filhos) => {
   for (const f of filhos) if (f !== null && f !== undefined) e.append(f instanceof Node ? f : String(f));
   return e;
 };
+const ELISSON = $('eRaiz') && $('eRaiz').dataset.elisson === '1', API_GERAR = ELISSON ? '/api/etiquetas-elisson/gerar' : '/api/etiquetas/gerar', ABA = ELISSON ? 'Etiquetas Elisson' : 'Etiquetas geradas';
 const LOTE_ML = 20, LOTE_SHOPEE = 50, CHAVE_HORA = 'exp_etq_hora';
 let AVISO_ML = '', AVISO_SHOPEE = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
 let AUT = null, PULAR = [];     // autorização de reimpressão (nome + motivo) ou páginas a pular ("só as novas"); valem para UMA geração
@@ -126,7 +127,8 @@ function agora(){   // data e hora da impressão: a mesma nos dois arquivos
 class JaGeradas extends Error { constructor(d){ super(d.error); this.dados = d; } }
 async function baixarPdf(rota, chave, padrao, impresso){
   const campos = {extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso, pular: JSON.stringify(PULAR)};
-  if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; campos.reimpressao = '1'; }
+  if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; campos.reimpressao = '1'; if (ELISSON) campos.reimpresso_por = AUT.resp; }
+  if (ELISSON) campos.prefixo = 'elisson';
   const r = await fetch(rota, {method: 'POST', body: formulario(campos)});
   if (r.status === 409) { let d = null; try { d = await r.json(); } catch (e) {} if (d && d.repetidas) throw new JaGeradas(d); }
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
@@ -146,14 +148,14 @@ async function gerar(){
   if (!reimpressao) { $('eAut').hidden = true; BARRADAS = null; }
   progresso(reimpressao ? 'Gerando as etiquetas autorizadas…' : 'Conferindo na planilha se alguma etiqueta já foi gerada e montando o PDF (10x15)…', 75);
   try {
-    await baixarPdf('/api/etiquetas/gerar', 'envio', 'grande.pdf', impresso);
+    await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   } catch (e) {
     if (!(e instanceof JaGeradas)) throw e;
     if (reimpressao) throw new Error(e.message);                 // nome/motivo recusados: mostra o motivo
     BARRADAS = e.dados;
     if (BARRADAS.repetidas.length >= BARRADAS.total) { progresso(null); pedirAutorizacao(); return; }   // todas repetidas: só o quadro
     PULAR = BARRADAS.repetidas.map(x => x.pagina);                // as novas saem agora, sem as repetidas
-    await baixarPdf('/api/etiquetas/gerar', 'envio', 'grande.pdf', impresso);
+    await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   }
   $('eBaixar').disabled = false;
   progresso('Montando o PDF das etiquetas pequenas (40x40, 2 por venda)…', 90);
@@ -161,14 +163,14 @@ async function gerar(){
   $('eBaixarConf').disabled = false;
   progresso(null);
   const semSku = ETQS.filter(e => !e.itens.length).length, qtd = ETQS.length - PULAR.length;
-  const quem = AUT ? AUT.nome : '';
+  const quem = AUT ? (ELISSON ? AUT.resp + ', autorizado por ' + AUT.nome : AUT.nome) : '';
   AUT = null; PULAR = [];           // a próxima geração confere de novo
   if (reimpressao) {
     BARRADAS = null; $('eAut').hidden = true;
     mensagem('Pronto: ' + qtd + ' etiqueta(s) reimpressa(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '". Se algum download não abriu, use os botões abaixo.', 'ok');
     return;
   }
-  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba Etiquetas geradas). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
+  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
   const atencao = barradas + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
@@ -185,12 +187,12 @@ function pedirAutorizacao(novasSairam){
   const d = BARRADAS, corpo = $('eAutCorpo'); corpo.replaceChildren();
   for (const x of d.repetidas) {
     const antes = x.vezes > 1 ? x.vezes + ' vezes, a última em ' + x.ultima : x.ultima;
-    const quem = x.autorizado_por ? el('div', {class: 'suave pequeno'}, 'autorizado por ' + x.autorizado_por + (x.motivo ? ': ' + x.motivo : '')) : null;
+    const quem = x.autorizado_por ? el('div', {class: 'suave pequeno'}, (x.reimpresso_por ? 'reimpresso por ' + x.reimpresso_por + ', ' : '') + 'autorizado por ' + x.autorizado_por + (x.motivo ? ': ' + x.motivo : '')) : null;
     corpo.append(el('tr', {}, el('td', {}, el('b', {}, x.seq)), el('td', {}, x.skus || '—'), el('td', {}, (x.conta ? x.conta + ' · ' : '') + (x.pedido || ('envio ' + x.envio))),
       el('td', {}, antes, quem), el('td', {}, x.pagina + 1)));
   }
   const n = d.repetidas.length, novas = d.total - n;
-  $('eAutTxt').textContent = (novasSairam ? 'As ' + novas + ' etiqueta(s) novas já foram geradas. ' : '') + n + ' etiqueta(s) deste PDF já tinham sido geradas antes e ficaram barradas (veja abaixo). Para gerar essas de novo é preciso autorização: escreva o nome de quem autoriza e o motivo. Os dois ficam anotados na planilha e sai um PDF só com elas.';
+  $('eAutTxt').textContent = (novasSairam ? 'As ' + novas + ' etiqueta(s) novas já foram geradas. ' : '') + n + ' etiqueta(s) deste PDF já tinham sido geradas antes e ficaram barradas (veja abaixo). Para gerar essas de novo é preciso autorização: escreva ' + (ELISSON ? 'quem está reimprimindo, ' : '') + 'o nome de quem autoriza e o motivo. Tudo fica anotado na planilha e sai um PDF só com elas.';
   $('eAutorizar').textContent = 'Autorizar e gerar as ' + n + ' barrada(s)';
   $('eAutErro').hidden = true;
   $('eAut').hidden = false;
@@ -204,9 +206,10 @@ async function gerarDeNovo(){
 $('eAutorizar').onclick = () => {
   if (OCUPADO || !BARRADAS) return;
   const nome = $('eAutNome').value.trim(), motivo = $('eAutMotivo').value.trim();
-  if (nome.length < 2 || motivo.length < 3) { $('eAutErro').textContent = 'Escreva o nome de quem autoriza e o motivo da reimpressão.'; $('eAutErro').hidden = false; return; }
+  const resp = ELISSON ? $('eAutResp').value.trim() : '';
+  if (nome.length < 2 || motivo.length < 3 || (ELISSON && resp.length < 2)) { $('eAutErro').textContent = 'Escreva ' + (ELISSON ? 'quem está reimprimindo, ' : '') + 'o nome de quem autoriza e o motivo da reimpressão.'; $('eAutErro').hidden = false; return; }
   const barradas = new Set(BARRADAS.repetidas.map(x => x.pagina));
-  AUT = {nome, motivo};
+  AUT = {nome, motivo, resp};
   PULAR = ETQS.map(e => e.pagina).filter(p => !barradas.has(p));    // PDF só com as barradas (as novas já saíram)
   $('eAutMotivo').value = '';
   gerarDeNovo();

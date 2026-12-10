@@ -199,8 +199,54 @@ def conta_do_remetente(texto):
     return ''
 
 
+_RE_DECLARACAO = re.compile(r'DECLARA[ÇC][ÃA]O\s+DE\s+CONTE[ÚU]DO', re.I)
+_RE_RASTREIO = re.compile(r'Rastreamento\s*:\s*([0-9A-Z]{8,30})', re.I)
+
+
+def _sem_acento(s):
+    return unicodedata.normalize('NFKD', s or '').encode('ascii', 'ignore').decode().upper()
+
+
+def itens_declaracao(pg):
+    """Produtos da tabela "Identificação dos bens" da Declaração de Conteúdo do UpSeller (página que vem logo depois
+    da etiqueta padrão do ML e traz o SKU que a etiqueta não tem). Lê pela posição das palavras, porque o SKU
+    quebra de linha no meio ('DROP_BP5' + '0_10m2'). [] se a tabela não for reconhecida."""
+    palavras = pg.get_text('words') or []
+    cab = {}
+    for w in palavras:
+        nome = _sem_acento(w[4]).rstrip(':')
+        if nome in ('SKU', 'DESCRICAO', 'VARIACAO', 'QTD') and nome not in cab:
+            cab[nome] = w
+    if len(cab) < 4:
+        return []
+    topo = max(w[3] for w in cab.values())
+    x_sku, x_desc, x_var, x_qtd = (cab[k][0] - 2 for k in ('SKU', 'DESCRICAO', 'VARIACAO', 'QTD'))
+    fim = min([w[1] for w in palavras if w[1] > topo and _sem_acento(w[4]) == 'TOTAL'] or [pg.rect.height])
+    corpo = [w for w in palavras if topo - 1 < w[1] and w[3] <= fim + 1]
+    linhas = sorted((w for w in corpo if w[2] <= x_sku and w[4].isdigit()), key=lambda w: w[1])
+    itens = []
+    for k, ln in enumerate(linhas):
+        y0 = ln[1] - 1
+        y1 = linhas[k + 1][1] - 1 if k + 1 < len(linhas) else fim
+        cel = sorted((w for w in corpo if y0 <= w[1] < y1), key=lambda w: (round(w[1]), w[0]))
+        sku = ''.join(w[4] for w in cel if x_sku <= w[0] < x_desc)
+        desc = ' '.join(w[4] for w in cel if x_desc <= w[0] < x_var)
+        var = ' '.join(w[4] for w in cel if x_var <= w[0] and w[2] < x_qtd)
+        qtd = [w[4] for w in cel if w[2] >= x_qtd and w[4].isdigit()]
+        if not sku or not qtd:
+            continue
+        itens.append({'sku_original': sku, 'sku': sku_legivel(sku) or '(sem SKU)', 'variacao': texto_legivel(var),
+                      'descricao': texto_legivel(desc), 'qtd': int(qtd[0])})
+    return itens
+
+
 def _ler_pagina(pg, n):
     texto = pg.get_text('text') or ''
+    if _RE_DECLARACAO.search(texto):
+        r = _RE_RASTREIO.search(texto)
+        ups = _RE_UPSELLER.search(texto)
+        return {'pagina': n, 'declaracao': True, 'itens': itens_declaracao(pg),
+                'rastreio': r.group(1) if r else '', 'upseller': ups.group(1) if ups else ''}
     cont, itens = _rodape(texto)
     plat = plataforma(texto)
     env = _RE_ENVIO.search(texto)
@@ -242,10 +288,35 @@ def ler(dados):
     """Lista das etiquetas do PDF (uma por página), já na ordem de separação, com `seq` (1..N)."""
     doc = abrir(dados)
     try:
-        etqs = [_ler_pagina(doc[i], i) for i in range(doc.page_count)]
+        paginas = [_ler_pagina(doc[i], i) for i in range(doc.page_count)]
     finally:
         doc.close()
-    return ordenar(etqs)
+    return ordenar(juntar_declaracoes(paginas))
+
+
+def juntar_declaracoes(paginas):
+    """Tira as páginas de Declaração de Conteúdo da lista e passa os produtos delas para a etiqueta do mesmo pedido:
+    pelo nº do UpSeller (impresso nas duas), pelo nº de rastreio (= nº do envio do ML) ou, sem nenhum dos dois, pela
+    etiqueta logo antes. O SKU que já veio na própria etiqueta (personalizada) manda."""
+    etqs = [p for p in paginas if not p.get('declaracao')]
+    for k, d in enumerate(paginas):
+        if not d.get('declaracao') or not d['itens']:
+            continue
+        alvo = None
+        if d['upseller']:
+            alvo = next((e for e in etqs if e.get('upseller') == d['upseller']), None)
+        if alvo is None and d['rastreio']:
+            alvo = next((e for e in etqs if e.get('envio') and e['envio'] == d['rastreio']), None)
+        if alvo is None and k > 0 and not paginas[k - 1].get('declaracao') and not paginas[k - 1].get('upseller') and not d['upseller']:
+            alvo = paginas[k - 1]
+        if alvo is None or alvo.get('itens'):
+            continue
+        alvo['itens'] = d['itens']
+        alvo['total_itens'] = sum(i['qtd'] for i in d['itens'])
+        alvo['grupo'] = _grupo_dos_itens(d['itens'])
+        alvo['lido'] = True
+        alvo['sku_da_declaracao'] = True
+    return etqs
 
 
 def chave_ordem(e):

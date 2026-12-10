@@ -446,5 +446,79 @@ class TestEtiquetasElisson(TestRotas):
         self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['reimpresso_por'] == 'Elisson' and x['autorizado_por'] == 'Maria Souza' for x in novas))
 
 
+def pdf_com_declaracao(casos):
+    """Etiqueta padrão (sem rodapé de SKU) seguida da Declaração de Conteúdo do UpSeller, como no PDF real de 10/12/2026.
+    casos: (tipo, up, rastreio, itens) com tipo 'ML'/'SHOPEE'/'PERSONALIZADA'; itens = [(sku_linha1, sku_linha2, desc, var, qtd)]."""
+    doc = fitz.open()
+    for tipo, up, rastreio, itens in casos:
+        pg = doc.new_page(width=100 * MM, height=150 * MM)
+        pg.insert_text((10, 10), '%s 10/12/2026 08:22:56' % up, fontsize=6)
+        if tipo == 'ML':
+            pg.insert_text((40, 30), 'VOA Commerce #2205189699', fontsize=6)
+            pg.insert_text((40, 52), 'Envio: %s' % rastreio, fontsize=6)
+            pg.insert_text((170, 75), 'Despachar: qui 10/dec, antes das 15:45 h', fontsize=6)
+        elif tipo == 'SHOPEE':
+            pg.insert_text((20, 60), 'Pedido: 261210FKFJG7DD', fontsize=8)
+        else:
+            pg.insert_text((40, 52), 'Envio: %s' % rastreio, fontsize=6)
+            pg.insert_text((10, 372), 'SKU: 1; Total Items: 1; #%s; Deadline:10/12/2026' % up, fontsize=6.5)
+            pg.insert_text((10, 380), '1. CERTO_01 / Produto', fontsize=6)
+            pg.insert_text((250, 380), '*1', fontsize=6)
+        d = doc.new_page(width=105 * MM, height=148 * MM)      # A6, como no PDF real
+        d.insert_text((10, 10), '%s 10/12/2026 08:22:56' % up, fontsize=6)
+        d.insert_text((68, 28), 'DECLARAÇÃO DE CONTEÚDO', fontsize=9)
+        if rastreio:
+            d.insert_text((68, 39), 'Código de Rastreamento: %s' % rastreio, fontsize=7)
+        for x, t in ((11, 'Nº'), (26, 'SKU'), (86, 'DESCRIÇÃO'), (212, 'VARIAÇÃO'), (273, 'QTD')):
+            d.insert_text((x, 102), t, fontsize=6)
+        y = 114
+        for k, (s1, s2, desc, var, q) in enumerate(itens, 1):
+            d.insert_text((11, y), str(k), fontsize=7)
+            d.insert_text((26, y), s1, fontsize=7)
+            d.insert_text((26, y + 9), s2, fontsize=7)
+            d.insert_text((86, y), desc, fontsize=7)
+            d.insert_text((212, y), var, fontsize=7)
+            d.insert_text((288 - 4 * len(str(q)), y), str(q), fontsize=7)
+            y += 22
+        d.insert_text((9, y + 4), '10-12-2026', fontsize=6)
+        d.insert_text((238, y + 4), 'Total', fontsize=6)
+        d.insert_text((284, y + 4), str(sum(i[4] for i in itens)), fontsize=6)
+    return doc.tobytes()
+
+
+class TestDeclaracaoDeConteudo(unittest.TestCase):
+    """Etiqueta padrão do ML/Shopee + Declaração de Conteúdo (aba Etiquetas Elisson): o SKU vem da declaração."""
+
+    def setUp(self):
+        self.pdf = pdf_com_declaracao([
+            ('ML', 'UP2REA043505', '48725595158', [('DROP_BP5', '0_10m2', 'Manta Bidim Vp50', 'Branco', 1)]),
+            ('SHOPEE', 'UP2REA043915', '', [('DROP_BP5', '0_20m2', 'Manta', 'Branco', 2), ('ACR_0', '5', 'Acrilico', '', 12)]),
+            ('PERSONALIZADA', 'UP2REA043999', '48700000001', [('OUTRO', '_SKU', 'X', '', 1)]),
+        ])
+        self.etqs = etiquetas.ler(self.pdf)
+
+    def test_declaracoes_saem_da_lista(self):
+        self.assertEqual(sorted(e['pagina'] for e in self.etqs), [0, 2, 4])
+        self.assertEqual(etiquetas.resumo(self.etqs)['sem_sku'], 0)
+
+    def test_sku_quebrado_em_duas_linhas_e_varios_produtos(self):
+        ml = next(e for e in self.etqs if e['pagina'] == 0)
+        self.assertEqual([(i['sku'], i['qtd'], i['variacao']) for i in ml['itens']], [('DROP_BP50_10m2', 1, 'Branco')])
+        self.assertEqual((ml['envio'], ml['grupo'], ml['total_itens']), ('48725595158', 'DROP', 1))
+        sh = next(e for e in self.etqs if e['pagina'] == 2)
+        self.assertEqual([(i['sku'], i['qtd']) for i in sh['itens']], [('DROP_BP50_20m2', 2), ('ACR_05', 12)])
+        self.assertEqual(sh['total_itens'], 14)
+
+    def test_sku_da_propria_etiqueta_manda(self):
+        e = next(e for e in self.etqs if e['pagina'] == 4)
+        self.assertEqual([i['sku'] for i in e['itens']], ['CERTO_01'])
+
+    def test_gera_uma_etiqueta_por_pedido(self):
+        out = etiquetas.gerar(self.pdf, self.etqs, impresso='10/12/2026 08:24')
+        doc = fitz.open(stream=out, filetype='pdf')
+        self.assertEqual(doc.page_count, 3)
+        self.assertIn('DROP', doc[0].get_text())
+
+
 if __name__ == '__main__':
     unittest.main()

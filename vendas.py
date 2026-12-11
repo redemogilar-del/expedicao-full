@@ -115,9 +115,42 @@ def analisar(linha, cad, params):
     return reg
 
 
+def fechar_vendas(linhas):
+    """Avalia a VENDA INTEIRA (todos os itens do carrinho, mesmo em etiquetas/envios separados). Altera as linhas no lugar.
+
+    O frete é repartido entre os itens, então um item leve pode aparecer com prejuízo mesmo com a venda toda dentro da margem.
+    Só entra no grupo a venda com TODOS os pedidos na lista e todos os itens com dados (senão não dá para somar com segurança).
+    Cada linha da venda ganha lucro_venda / margem_venda / classe_venda / itens_venda (resultado da venda toda).
+    Item "abaixo" ou "prejuízo" cuja venda fecha DENTRO da margem passa a "dentro" (classe_item guarda o que era e perda vira 0).
+    """
+    grupos = {}
+    for l in linhas:
+        chave = (str(l.get('conta') or ''), str(l.get('pack_id') or '') or str(l.get('pedido') or ''))
+        if chave[1]:
+            grupos.setdefault(chave, []).append(l)
+    for itens in grupos.values():
+        if len(itens) < 2:
+            continue
+        esperados = max([int(_num(l.get('pedidos_venda')) or 0) for l in itens] + [1])
+        if len({str(l.get('pedido') or '') for l in itens}) < esperados or any(l['classe'] == 'sem_dados' for l in itens):
+            continue
+        lucro = sum(D(l['lucro']) for l in itens)
+        custo = sum(D(l['custo_total']) for l in itens)
+        if custo <= 0:
+            continue
+        meta = sum(D(str(l['meta'])) * D(l['custo_total']) for l in itens) / custo        # meta média, pesada pelo custo de cada item
+        margem = lucro / custo * 100
+        classe = 'prejuizo' if lucro < 0 else ('abaixo' if margem < meta else 'dentro')
+        for l in itens:
+            l.update({'lucro_venda': _dois(lucro), 'margem_venda': _dois(margem), 'classe_venda': classe, 'itens_venda': len(itens)})
+            if classe == 'dentro' and l['classe'] in ('prejuizo', 'abaixo'):
+                l.update({'classe_item': l['classe'], 'classe': 'dentro', 'perda': 0.0, 'perda_tipo': ''})
+
+
 def calcular(linhas, cadastro, params):
     """(linhas analisadas, resumo). O cadastro vem de fontes.cadastro: {sku: {custo, margem, margem_full}}."""
     saida = [analisar(l, cadastro.get(str(l.get('sku') or '').strip()) or cadastro.get(str(l.get('mlb') or '').strip()), params) for l in linhas]   # sem SKU: custo/margem digitados na tela vêm pelo MLB
+    fechar_vendas(saida)
     return saida, resumo(saida)
 
 

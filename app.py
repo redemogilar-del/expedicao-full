@@ -887,7 +887,7 @@ if __name__ == '__main__':
 
 # ------------------------------------------------------------------ Vendas do dia (lucro por venda)
 CONTAS_VENDAS = fontes.CONTAS + (shopee.CONTA,)      # a Vendas do dia mostra ML19, ML44 e a loja da Shopee
-_CAMPOS_TXT = ('conta', 'pedido', 'data', 'mlb', 'sku', 'titulo', 'grupo', 'logistica', 'status_envio', 'substatus', 'status_rotulo', 'obs', 'meta_origem', 'pack_id', 'envio_id', 'pedido_upseller', 'limite_envio', 'limite_dt', 'sku_orig', 'frete_editado', 'anuncio', 'pacotes', 'pacote_num', 'envios_venda')
+_CAMPOS_TXT = ('conta', 'pedido', 'data', 'mlb', 'sku', 'titulo', 'grupo', 'logistica', 'status_envio', 'substatus', 'status_rotulo', 'obs', 'meta_origem', 'pack_id', 'envio_id', 'pedido_upseller', 'limite_envio', 'limite_dt', 'sku_orig', 'frete_editado', 'anuncio', 'pacotes', 'pacote_num', 'envios_venda', 'pedidos_venda')
 
 
 def _params_vendas(c):
@@ -1170,6 +1170,7 @@ def _linhas_vendas(c):
         a['meta_origem'] = base['meta_origem'] or a['meta_origem']
         a['nao_enviar'] = r.get('nao_enviar') is True
         saida.append(a)
+    vendas.fechar_vendas(saida)
     return saida, params
 
 

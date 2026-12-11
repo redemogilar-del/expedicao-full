@@ -570,7 +570,9 @@ function linha(r){
   const ups = !UPS ? el('span', {class:'mlbs', title:'Cole a lista do UpSeller na caixa acima para conferir'}, '—') : (naUps(r) ? el('span', {class:'tag v-dentro'}, 'OK') : el('span', {class:'tag v-abaixo', title:'Este pedido não está na lista que você colou do UpSeller'}, 'não achei'));
   cels.push(
     el('td', {class:'chk'}, cb),
-    el('td', {}, el('span', {class:'tag v-' + r.classe, title: r.pendencias ? 'Falta: ' + r.pendencias : (r.meta_origem === 'padrão' ? 'Usou a margem mínima padrão (produto sem margem na planilha)' : '')}, ROT[r.classe])),
+    el('td', {}, el('span', {class:'tag v-' + r.classe, title: r.pendencias ? 'Falta: ' + r.pendencias : (r.meta_origem === 'padrão' ? 'Usou a margem mínima padrão (produto sem margem na planilha)' : '')}, ROT[r.classe]),
+      r.classe_venda ? el('div', {class:'mlbs', title: 'Soma dos ' + r.itens_venda + ' itens da venda (o frete é repartido entre eles, por isso o item sozinho engana)'}, 'Venda inteira: ' + ROT[r.classe_venda] + ' · ' + brl(r.lucro_venda) + ' (' + pct(r.margem_venda) + ')') : '',
+      r.classe_item ? el('div', {class:'mlbs', title: 'Sozinho este item daria ' + ROT[r.classe_item] + ', mas a venda inteira fecha dentro da margem, então não é prejuízo.'}, 'Item sozinho: ' + ROT[r.classe_item]) : ''),
     el('td', {}, ups),
     el('td', {}, celulaEtiqueta(r)),
     el('td', {class: 'n ' + (r.perda_tipo === 'prejuizo' ? 'neg' : '')}, r.perda ? el('span', {}, brl(r.perda), el('div', {class:'mlbs'}, r.perda_tipo === 'prejuizo' ? 'prejuízo' : 'deixou de ganhar')) : '—'),

@@ -259,6 +259,42 @@ class TestFontesVendas(unittest.TestCase):
         rotas['/packs/55'] = RuntimeError('HTTP 404')
         self.assertIsNone(self.pagina(peds, rotas)['itens'][0]['frete'])
 
+    def test_carrinho_no_mesmo_envio_reparte_o_frete_pelo_valor(self):
+        peds = [self.ped(1, [self.oi('MLB1000001', 1, 50.0, 6.0)], envio=1, pack_id=55)]
+        rotas = {'/shipments/1/costs': {'senders': [{'user_id': 99, 'cost': 80.0}]}, '/shipments/1': {'status': 'ready_to_ship', 'logistic_type': 'self_service'},
+                 '/packs/55': {'orders': [{'id': 1}, {'id': 2}]},
+                 '/orders/1': {'id': 1, 'status': 'paid', 'shipping': {'id': 1}, 'order_items': [{'quantity': 1, 'unit_price': 50.0}]},
+                 '/orders/2': {'id': 2, 'status': 'paid', 'shipping': {'id': 1}, 'order_items': [{'quantity': 1, 'unit_price': 150.0}]}}
+        i = self.pagina(peds, rotas)['itens'][0]
+        self.assertEqual(i['frete'], 20.0); self.assertEqual(i['pedidos_venda'], 2); self.assertIn('valor de cada pedido', i['obs'])
+
+
+class TestVendaInteira(unittest.TestCase):
+    def L(self, ped, venda, frete, sku, **kw):
+        base = {'conta': 'ML19', 'pack_id': 'P1', 'pedido': ped, 'pedidos_venda': '2', 'sku': sku, 'quantidade': 1, 'venda': venda, 'tarifa': round(venda * 0.12, 2), 'frete': frete, 'grupo': 'a_enviar'}
+        base.update(kw)
+        return base
+
+    CAD = {'A': {'custo': 20.0, 'margem': 5.0}, 'B': {'custo': 150.0, 'margem': 5.0}}
+
+    def test_item_leve_negativo_com_venda_dentro_da_margem_nao_e_prejuizo(self):
+        ls, r = v.calcular([self.L('1', 50.15, 37.8, 'A'), self.L('2', 269.18, 37.8, 'B')], self.CAD, P)
+        self.assertLess(ls[0]['lucro'], 0)                                   # o item sozinho continua mostrando o número real
+        self.assertEqual((ls[0]['classe'], ls[0]['classe_item'], ls[0]['classe_venda']), ('dentro', 'prejuizo', 'dentro'))
+        self.assertEqual(ls[0]['lucro_venda'], ls[1]['lucro_venda']); self.assertEqual(r['prejuizo'], 0); self.assertEqual(r['prejuizo_rs'], 0.0)
+
+    def test_venda_inteira_ruim_continua_ruim(self):
+        ls, _ = v.calcular([self.L('1', 50.15, 60.0, 'A'), self.L('2', 269.18, 60.0, 'B')], self.CAD, P)
+        self.assertEqual(ls[0]['classe_venda'], 'prejuizo'); self.assertEqual(ls[0]['classe'], 'prejuizo'); self.assertNotIn('classe_item', ls[0])
+
+    def test_venda_incompleta_nao_junta(self):
+        ls, _ = v.calcular([self.L('1', 50.15, 37.8, 'A')], self.CAD, P)      # o outro pedido do carrinho não está na lista
+        self.assertEqual(ls[0]['classe'], 'prejuizo'); self.assertNotIn('classe_venda', ls[0])
+
+    def test_item_sem_dados_nao_junta(self):
+        ls, _ = v.calcular([self.L('1', 50.15, 37.8, 'A'), self.L('2', 269.18, 37.8, 'ZZ')], self.CAD, P)
+        self.assertNotIn('classe_venda', ls[0])
+
 
 class TestEndpointsVendas(unittest.TestCase):
     def setUp(self):

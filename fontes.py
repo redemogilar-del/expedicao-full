@@ -503,7 +503,7 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
             env = ((_ml(tk, '/orders/%s' % ped['id']) or {}).get('shipping') or {}).get('id')
         except (RuntimeError, ValueError, AttributeError):
             env = None
-    saida = {'frete': None, 'logistica': '', 'status_envio': '', 'substatus': '', 'divisor': 1, 'erro': '', 'limite': '', 'limite_dt': '', 'envio_id': str(env or ''), 'pacotes': 1, 'pacote_num': 1, 'envios_venda': ''}
+    saida = {'frete': None, 'logistica': '', 'status_envio': '', 'substatus': '', 'divisor': 1, 'erro': '', 'limite': '', 'limite_dt': '', 'envio_id': str(env or ''), 'pacotes': 1, 'pacote_num': 1, 'envios_venda': '', 'parte_frete': None, 'pedidos_venda': 0}
     if not env:
         saida['erro'] = 'Pedido sem envio'
         return saida
@@ -538,6 +538,11 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
             mesmo = sum(1 for e in info['por_pedido'].values() if e == str(env))      # o frete do envio se divide só entre os pedidos que vão NESTE envio
             if mesmo > 1:
                 saida['divisor'] = mesmo
+                valores = [info['valor_pedido'].get(o, 0.0) for o, e in info['por_pedido'].items() if e == str(env)]
+                meu = info['valor_pedido'].get(str(ped.get('id')), 0.0)
+                if meu > 0 and sum(valores) > 0:                                       # o frete do envio se reparte pelo valor de cada pedido (item leve não paga metade)
+                    saida['parte_frete'] = meu / sum(valores)
+            saida['pedidos_venda'] = len(info['por_pedido'])                           # pedidos vivos da venda (para somar a venda inteira na tela)
             if len(info['envios']) > 1 and str(env) in info['envios']:                # o ML separou a venda em mais de um envio (mais de uma etiqueta)
                 saida['pacotes'] = len(info['envios'])
                 saida['pacote_num'] = info['envios'].index(str(env)) + 1
@@ -570,7 +575,7 @@ def info_pack(tk, pack, cache=None):
         info = None
     else:
         ordens = [o for o in ordens if o]
-        info = {'n': len(ordens), 'por_pedido': {}, 'envios': [], 'completo': True}
+        info = {'n': len(ordens), 'por_pedido': {}, 'valor_pedido': {}, 'envios': [], 'completo': True}
         if len(ordens) > 1:
             for oid in ordens[:MAX_PEDIDOS_PACK]:
                 try:
@@ -583,6 +588,7 @@ def info_pack(tk, pack, cache=None):
                 env = str((p.get('shipping') or {}).get('id') or '')
                 if env:
                     info['por_pedido'][oid] = env
+                    info['valor_pedido'][oid] = round(sum(max(0, int(_numero(r.get('quantity')) or 0)) * (_numero(r.get('unit_price')) or 0.0) for r in (p.get('order_items') or []) if isinstance(r, dict)), 2)
             info['completo'] = info['completo'] and len(ordens) <= MAX_PEDIDOS_PACK
             info['envios'] = sorted(set(info['por_pedido'].values()), key=lambda e: (len(e), e))
     if cache is not None:
@@ -728,7 +734,8 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
                 q = 0
             totais.append((q, round(max(0, q) * (_numero(r.get('unit_price')) or 0.0), 2)))
         soma = sum(t for _, t in totais)
-        frete_pedido = None if env['frete'] is None else env['frete'] / env['divisor']
+        parte = env.get('parte_frete') or (1.0 / env['divisor'])                          # parte do frete do envio que cabe a este pedido
+        frete_pedido = None if env['frete'] is None else env['frete'] * parte
         for r, (q, venda) in zip(regs, totais):
             it = r.get('item') or {}
             mlb = str(it.get('id') or '')
@@ -737,7 +744,7 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
             fee = _numero(r.get('sale_fee'))
             obs = env['erro']
             if env['divisor'] > 1:
-                obs = (obs + '; ' if obs else '') + 'Carrinho com %d pedidos: frete dividido igualmente' % env['divisor']
+                obs = (obs + '; ' if obs else '') + ('Carrinho com %d pedidos: frete dividido pelo valor de cada pedido' if env.get('parte_frete') else 'Carrinho com %d pedidos: frete dividido igualmente') % env['divisor']
             if env.get('pacotes', 1) > 1:
                 obs = (obs + '; ' if obs else '') + 'Venda dividida pelo ML em %d pacotes (este é o %d)' % (env['pacotes'], env['pacote_num'])
             itens.append({
@@ -750,6 +757,7 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
                 'status_rotulo': (rotulo_envio(env['status_envio'], env['substatus']) if env['status_envio'] else 'Não consultado') + (' · enviar até %s/%s%s' % (env['limite'][8:10], env['limite'][5:7], (' ' + env['limite_dt'][11:16]) if env['limite_dt'] else '') if env['limite'] and env['status_envio'].lower() not in FINAIS_ENVIO else ''),
                 'limite_envio': env['limite'], 'limite_dt': env['limite_dt'], 'preco_ml': precos_ml.get(mlb), 'obs': obs,
                 'pacotes': env.get('pacotes', 1), 'pacote_num': env.get('pacote_num', 1), 'envios_venda': env.get('envios_venda', ''),
+                'pedidos_venda': env.get('pedidos_venda', 0),
             })
     return itens
 

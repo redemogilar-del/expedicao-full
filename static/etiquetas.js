@@ -132,7 +132,7 @@ async function baixarPdf(rota, chave, padrao, impresso){
   const r = await fetch(rota, {method: 'POST', body: formulario(campos)});
   if (r.status === 409) { let d = null; try { d = await r.json(); } catch (e) {} if (d && d.repetidas) throw new JaGeradas(d); }
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
-  if (chave === 'envio') REIMPRESSAS = Number(r.headers.get('X-Etiquetas-Reimpressas') || 0);
+  if (chave === 'envio') { REIMPRESSAS = Number(r.headers.get('X-Etiquetas-Reimpressas') || 0); MANTAS = Number(r.headers.get('X-Etiquetas-Manta') || 0); }
   const blob = await r.blob();
   const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
   const a = ARQUIVOS[chave];
@@ -140,7 +140,7 @@ async function baixarPdf(rota, chave, padrao, impresso){
   a.url = URL.createObjectURL(blob); a.nome = nome ? decodeURIComponent(nome[1]) : padrao;
   baixar(chave);
 }
-let REIMPRESSAS = 0, BARRADAS = null;    // BARRADAS = etiquetas já geradas antes que ficaram esperando autorização
+let REIMPRESSAS = 0, MANTAS = 0, MANTA_FORA = [], BARRADAS = null;    // BARRADAS = etiquetas já geradas antes que ficaram esperando autorização
 // Gera as etiquetas do PDF. As que já foram geradas antes ficam barradas: as outras saem na hora e, para as barradas,
 // abre o quadro de autorização (nome + motivo); autorizadas, saem depois num PDF só delas.
 async function gerar(){
@@ -165,14 +165,16 @@ async function gerar(){
   const semSku = ETQS.filter(e => !e.itens.length).length, qtd = ETQS.length - PULAR.length;
   const quem = AUT ? (ELISSON ? AUT.resp + ', autorizado por ' + AUT.nome : AUT.nome) : '';
   AUT = null; PULAR = [];           // a próxima geração confere de novo
+  const manta = MANTAS ? ' ' + MANTAS + ' venda(s) de manta geotêxtil: a etiqueta da metragem está no PDF grande, logo depois da etiqueta do pedido.' : '';
+  const mantaFora = MANTA_FORA.length ? 'Atenção: SKU de manta fora do padrão (' + MANTA_FORA.join(', ') + '): essa venda saiu SEM a etiqueta da metragem. Confira o SKU (exemplo certo: GEO2,15_100m2). ' : '';
   if (reimpressao) {
     BARRADAS = null; $('eAut').hidden = true;
-    mensagem('Pronto: ' + qtd + ' etiqueta(s) reimpressa(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '". Se algum download não abriu, use os botões abaixo.', 'ok');
+    mensagem(mantaFora + 'Pronto: ' + qtd + ' etiqueta(s) reimpressa(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '".' + manta + ' Se algum download não abriu, use os botões abaixo.', mantaFora ? '' : 'ok');
     return;
   }
-  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '. Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
+  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '.' + manta + ' Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
-  const atencao = barradas + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
+  const atencao = barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
   if (BARRADAS) pedirAutorizacao(true);
 }
@@ -230,6 +232,9 @@ function desenhar(resumo){
     card(resumo.etiquetas, 'etiquetas');
     for (const [p, n] of Object.entries(resumo.por_plataforma)) card(n, {ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[p] || 'Outra');
     card(resumo.varios_produtos, 'com mais de um produto');
+    MANTA_FORA = resumo.manta_fora || [];
+    if (resumo.mantas) card(resumo.mantas, 'com etiqueta da manta');
+    if (MANTA_FORA.length) card(MANTA_FORA.length, 'SKU de manta fora do padrão', true);
     if (resumo.sem_sku) card(resumo.sem_sku, 'sem SKU (vão no fim)', true);
   }
   const corpo = $('eCorpo'); corpo.replaceChildren();

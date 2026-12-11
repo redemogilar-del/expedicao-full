@@ -340,7 +340,9 @@ def resumo(etqs):
         chave = e.get('plataforma') or 'Outra'
         por[chave] = por.get(chave, 0) + 1
     return {'etiquetas': len(etqs), 'sem_sku': sum(1 for e in etqs if not e.get('itens')), 'por_plataforma': por,
-            'varios_produtos': sum(1 for e in etqs if len(e.get('itens') or []) > 1)}
+            'varios_produtos': sum(1 for e in etqs if len(e.get('itens') or []) > 1),
+            'mantas': sum(1 for e in etqs if mantas_do_pedido(e)[0]),
+            'manta_fora': sorted({s for e in etqs for s in mantas_do_pedido(e)[1]})}
 
 
 # ---------------------------------------------------------------- desenho
@@ -597,8 +599,135 @@ def _etiqueta_deitada(dst, src_doc, e, total, impresso=''):
     return pg
 
 
+# ---------------------------------------------------------------- etiqueta da manta geotêxtil (metragem)
+LARGURAS_MANTA = (2.15, 2.30)            # larguras que a loja vende, em metros
+MANTAS_POR_ETIQUETA = 2
+_RE_MANTA = re.compile(r'^GEO_?(\d+(?:[.,]\d+)?)_(\d+(?:[.,]\d+)?)M2$', re.I)
+
+
+def medidas_manta(sku):
+    """'GEO2,15_170m2' (já sem disfarces) -> (2.15, 170.0). None se o SKU não seguir o padrão ou a largura não for uma
+    das que a loja vende: melhor não sair etiqueta do que sair com a conta errada."""
+    m = _RE_MANTA.match(sku or '')
+    if not m:
+        return None
+    larg, m2 = (float(x.replace(',', '.')) for x in m.groups())
+    return (larg, m2) if larg in LARGURAS_MANTA and m2 > 0 else None
+
+
+def mantas_do_pedido(e):
+    """(mantas, fora) da venda: mantas = [{larg, m2, qtd}] (a mesma medida em duas linhas é somada na quantidade);
+    fora = SKUs que começam com GEO e não deu para entender. Com algum `fora`, a venda fica sem etiqueta da manta."""
+    mantas, fora = {}, []
+    for it in e.get('itens') or []:
+        if not it['sku'].upper().startswith('GEO'):
+            continue
+        med = medidas_manta(it['sku'])
+        if med:
+            mantas[med] = mantas.get(med, 0) + it['qtd']
+        else:
+            fora.append(it['sku'])
+    return ([] if fora else [{'larg': k[0], 'm2': k[1], 'qtd': q} for k, q in mantas.items()]), fora
+
+
+def _num(v):
+    s = ('%.2f' % v).replace('.', ',')
+    if len(s) > 6:
+        s = s[:-6] + '.' + s[-6:]
+    return s[:-3] if s.endswith(',00') else s
+
+
+def _linha(pg, x0, x1, y, texto, tam, fonte=NEGRITO, cor=(0, 0, 0), centro=True):
+    """Uma linha só, com o topo em `y`; se não couber na largura, diminui a letra (nunca quebra nem some)."""
+    tam = min(tam, (x1 - x0) / _larg(texto, fonte, 1))
+    x = x0 + (x1 - x0 - _larg(texto, fonte, tam)) / 2 if centro else x0
+    pg.insert_text((x, y + tam * 0.93), texto, fontname=fonte, fontsize=tam, color=cor)
+
+
+def _etiqueta_manta(dst, e, mantas, n1, parte, partes, varias, impresso):
+    """Etiqueta 100x150 em pé que vai junto com a manta: explica a conta m² ÷ largura = metros lineares. `mantas`: até 2.
+    Layout aprovado pelo dono em 11/12/2026 (versão 10)."""
+    branco, m = (1, 1, 1), 4 * MM
+    pg = dst.new_page(width=ALT, height=LARG)
+    for nome, arq in _ARQ_FONTES.items():
+        pg.insert_font(fontname=nome, fontfile=_os.path.join(_PASTA_FONTES, arq))
+    x0, x1, fundo = m, ALT - m, LARG - m
+    a, b = x0 + 2 * MM, x1 - 2 * MM
+
+    def caixa(y, alt, preto=False, borda=1.2):
+        r = fitz.Rect(x0, y, x1, y + alt)
+        pg.draw_rect(r, color=(0, 0, 0), fill=(0, 0, 0) if preto else None, width=borda)
+        return r
+
+    def textos(it):
+        m2, larg, q, lin = _num(it['m2']), '%.2f' % it['larg'], it['qtd'], _num(it['m2'] / it['larg'])
+        larg = larg.replace('.', ',')
+        return {'comprou': '%s m²' % m2 if q == 1 else '%d × %s m²' % (q, m2), 'larg': larg + ' m', 'lin': lin + ' m',
+                'conta': '%s m² ÷ %s m = %s m' % (m2, larg, lin),
+                'frase': ('você comprou %s m de comprimento' if q == 1 else 'cada unidade: %s m de comprimento') % lin,
+                'topo': 'COMPRIMENTO (LINEAR)' if q == 1 else 'KIT %d UNIDADES · CADA UMA COM' % q,
+                'prova': '%s %s m × %s m = %s m²' % ('total linear =' if q == 1 else 'cada uma:', lin, larg, m2)}
+
+    r = caixa(m, 15 * MM, preto=True)
+    _linha(pg, a, b, r.y0 + 0.8 * MM, '⚠ ATENÇÃO ⚠', 27, cor=branco)
+    y = r.y1 + 2 * MM
+    if not varias:
+        t = textos(mantas[0])
+        r = caixa(y, 18 * MM)
+        _linha(pg, x0 + 3 * MM, b, r.y0 + 2 * MM, 'Você comprou:  ' + t['comprou'], 13, centro=False)
+        _linha(pg, x0 + 3 * MM, b, r.y0 + 9.5 * MM, 'Largura escolhida:  ' + t['larg'], 13, centro=False)
+        r = caixa(r.y1 + 2 * MM, 28 * MM)
+        _linha(pg, a, b, r.y0 + 1.5 * MM, 'A CONTA', 9, FONTE)
+        _linha(pg, a, b, r.y0 + 6 * MM, t['conta'], 15)
+        _linha(pg, a, b, r.y0 + 14.5 * MM, 'O resultado é o metro linear, ou seja:', 9, FONTE)
+        _linha(pg, a, b, r.y0 + 19.5 * MM, t['frase'], 11)
+        r = caixa(r.y1 + 2 * MM, 27 * MM, preto=True)
+        _linha(pg, a, b, r.y0 + 2 * MM, t['topo'], 9.5, cor=branco)
+        _linha(pg, a, b, r.y0 + 7 * MM, t['lin'], 34, cor=branco)
+        _linha(pg, a, b, r.y0 + 20.5 * MM, t['prova'], 10, cor=branco)
+        y, alt_aviso, tam_aviso = r.y1 + 2 * MM, 28 * MM, 10.5
+    else:
+        alt_aviso, tam_aviso = 22 * MM, 9.5
+        y_aviso = fundo - 17 * MM - alt_aviso - 2 * MM
+        alt = (y_aviso - y) / MANTAS_POR_ETIQUETA - 2 * MM
+        for n, it in enumerate(mantas, n1):
+            t = textos(it)
+            r = caixa(y, alt, borda=1.6)
+            _linha(pg, a, b, r.y0 + 1.5 * MM, 'MANTA %d:  %s  ·  largura %s' % (n, t['comprou'], t['larg']), 10.5)
+            _linha(pg, a, b, r.y0 + 7 * MM, 'A conta:  ' + t['conta'], 11)
+            f = fitz.Rect(r.x0 + 1.5 * MM, r.y0 + 12.5 * MM, r.x1 - 1.5 * MM, r.y1 - 1.5 * MM)
+            pg.draw_rect(f, color=(0, 0, 0), fill=(0, 0, 0))
+            _linha(pg, a, b, f.y0 + 2 * MM, t['topo'], 8, cor=branco)
+            _linha(pg, a, b, f.y0 + 6.5 * MM, t['lin'], 28, cor=branco)
+            _linha(pg, a, b, f.y1 - 6 * MM, t['prova'], 8.5, cor=branco)
+            y = r.y1 + 2 * MM
+        y = y_aviso                      # a última etiqueta pode ter uma manta só: o aviso continua no mesmo lugar
+    r = caixa(y, alt_aviso, borda=3)
+    _linha(pg, a, b, r.y0 + 2 * MM, 'ANTES DE ABRIR RECLAMAÇÃO:', 12)
+    aviso = 'meça o comprimento com uma trena e tire fotos desta etiqueta, do produto e da embalagem.'
+    for k, ln in enumerate(_quebra(aviso, NEGRITO, tam_aviso, r.width - 6 * MM)):
+        _linha(pg, x0 + 3 * MM, x1 - 3 * MM, r.y0 + 8.5 * MM + k * tam_aviso * 1.16, ln, tam_aviso)
+    r = caixa(r.y1 + 2 * MM, fundo - r.y1 - 2 * MM)
+    meio = r.x0 + r.width * 0.64
+    pg.draw_line((meio, r.y0), (meio, r.y1), color=(0, 0, 0), width=1.2)
+    rotulo, numero = next(((k, v) for k, v in (('PEDIDO', e.get('pedido')), ('ENVIO', e.get('envio')), ('PEDIDO', e.get('upseller'))) if v), ('PEDIDO', '—'))
+    _linha(pg, r.x0 + 4, meio - 4, r.y0 + 1.5 * MM, rotulo + (' · ETIQUETA %d/%d' % (parte, partes) if partes > 1 else ''), 8, FONTE)
+    _linha(pg, r.x0 + 4, meio - 4, r.y0 + 6 * MM, numero, 12)
+    _linha(pg, meio + 4, r.x1 - 4, r.y0 + 1.5 * MM, 'DATA DE ENVIO', 8, FONTE)
+    _linha(pg, meio + 4, r.x1 - 4, r.y0 + 6 * MM, (impresso or '').split(' ')[0] or '—', 12)
+
+
+def _etiquetas_manta(dst, e, impresso=''):
+    """Etiqueta(s) da manta da venda (nenhuma se não houver manta); mais de 2 medidas continuam em outra, "ETIQUETA 1/2"."""
+    mantas, _ = mantas_do_pedido(e)
+    blocos = [mantas[i:i + MANTAS_POR_ETIQUETA] for i in range(0, len(mantas), MANTAS_POR_ETIQUETA)]
+    for k, bloco in enumerate(blocos):
+        _etiqueta_manta(dst, e, bloco, k * MANTAS_POR_ETIQUETA + 1, k + 1, len(blocos), len(mantas) > 1, impresso)
+
+
 def _finaliza(deitadas, em_pe=True):
-    """Gira as etiquetas montadas deitadas para a página em pé 100x150 (como a impressora térmica imprime)."""
+    """Gira as etiquetas montadas deitadas para a página em pé 100x150 (como a impressora térmica imprime). A etiqueta da
+    manta já é montada em pé: só gira se o pedido for PDF deitado."""
     saida = fitz.open()
     try:
         try:
@@ -606,12 +735,13 @@ def _finaliza(deitadas, em_pe=True):
         except Exception:
             pass
         for i in range(deitadas.page_count):
+            ja_em_pe = deitadas[i].rect.height > deitadas[i].rect.width
             if em_pe:
                 pg = saida.new_page(width=ALT, height=LARG)
-                pg.show_pdf_page(pg.rect, deitadas, i, rotate=-90)
+                pg.show_pdf_page(pg.rect, deitadas, i, rotate=0 if ja_em_pe else -90)
             else:
                 pg = saida.new_page(width=LARG, height=ALT)
-                pg.show_pdf_page(pg.rect, deitadas, i)
+                pg.show_pdf_page(pg.rect, deitadas, i, rotate=90 if ja_em_pe else 0)
         return saida.tobytes(garbage=3, deflate=True)
     finally:
         saida.close()
@@ -627,6 +757,7 @@ def gerar(dados, etqs, em_pe=True, impresso=''):
             if not isinstance(e.get('pagina'), int) or not 0 <= e['pagina'] < src.page_count:
                 raise PdfInvalido('A lista de etiquetas não bate com o PDF. Anexe o arquivo de novo.')
             _etiqueta_deitada(deitadas, src, e, total, impresso)
+            _etiquetas_manta(deitadas, e, impresso)          # logo depois da etiqueta do pedido
         return _finaliza(deitadas, em_pe)
     finally:
         src.close()

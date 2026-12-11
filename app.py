@@ -377,6 +377,7 @@ def _gerar_etiquetas(elisson):
         resp = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
         resp.headers['X-Etiquetas-Reimpressas'] = str(len(repetidas))
         resp.headers['X-Etiquetas-Sem-Registro'] = str(len(etqs) - len(regs))
+        resp.headers['X-Etiquetas-Manta'] = str(etiquetas.resumo(etqs)['mantas'])
         return resp
     except Exception as exc:
         return _erro_etiquetas(exc)

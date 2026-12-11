@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -201,7 +202,7 @@ class TestRotas(unittest.TestCase):
     def test_ler(self):
         d = self.c.post('/api/etiquetas/ler', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf')}).get_json()
         self.assertTrue(d['ok'])
-        self.assertEqual(d['resumo'], {'etiquetas': 5, 'sem_sku': 1, 'por_plataforma': {'ML': 3, 'SHOPEE': 1, 'TIKTOK': 1}, 'varios_produtos': 1})
+        self.assertEqual(d['resumo'], {'etiquetas': 5, 'sem_sku': 1, 'por_plataforma': {'ML': 3, 'SHOPEE': 1, 'TIKTOK': 1}, 'varios_produtos': 1, 'mantas': 0, 'manta_fora': []})
 
     def test_ler_recusa_nao_pdf(self):
         r = self.c.post('/api/etiquetas/ler', data={'arquivo': (io.BytesIO(b'oi'), 'x.pdf')})
@@ -518,6 +519,71 @@ class TestDeclaracaoDeConteudo(unittest.TestCase):
         doc = fitz.open(stream=out, filetype='pdf')
         self.assertEqual(doc.page_count, 3)
         self.assertIn('DROP', doc[0].get_text())
+
+
+class TestEtiquetaManta(unittest.TestCase):
+    """Etiqueta da metragem da manta geotêxtil, dentro do PDF grande, logo depois da etiqueta do pedido."""
+
+    @staticmethod
+    def _item(sku, qtd=1):
+        return {'sku_original': sku, 'sku': etiquetas.sku_legivel(sku), 'variacao': '', 'descricao': '', 'qtd': qtd}
+
+    def _paginas(self, casos, **kw):
+        pdf = pdf_upseller(casos)
+        out = etiquetas.gerar(pdf, etiquetas.ler(pdf), impresso='11/12/2026 09:00', **kw)
+        doc = fitz.open(stream=out, filetype='pdf')
+        return doc, [re.sub(r'\s+', ' ', p.get_text()) for p in doc]
+
+    def test_medidas_do_sku(self):
+        for sku, esperado in (('G£02,15_17Om2', (2.15, 170)), ('G£02,3_7Om2', (2.3, 70)), ('G£02,3O_1OOm2', (2.3, 100)), ('G£02,15_35m2', (2.15, 35)),
+                              ('G£02', None), ('G£04,3_1Om2', None), ('G£02,15_Om2', None), ('G£02,15_1Om2_2un', None), ('K!T_DR£N0_C@M!S@_1OO_1O', None)):
+            self.assertEqual(etiquetas.medidas_manta(etiquetas.sku_legivel(sku)), esperado, sku)
+
+    def test_sai_logo_depois_do_pedido_e_so_para_manta(self):
+        doc, t = self._paginas([('ML', [('ACR_05 / Acrilico', '', 1)]), ('ML', [('GEO2,15_1OOm2 / Geotextil', '', 1)]), ('ML', [('VP40_5m2 / Vp', '', 1)])])
+        self.assertEqual(doc.page_count, 4)
+        self.assertEqual([i for i, x in enumerate(t) if 'ATENÇÃO' in x], [2])
+        self.assertIn('Nº 2/3', t[1])                    # a etiqueta da manta não entra na numeração
+        for trecho in ('Você comprou: 100 m²', '2,15 m', '100 m² ÷ 2,15 m = 46,51 m', 'você comprou 46,51 m de comprimento',
+                       'total linear = 46,51 m × 2,15 m = 100 m²', '48648402001', '11/12/2026', 'trena'):
+            self.assertIn(trecho, t[2])
+        self.assertTrue(all((round(p.rect.width), round(p.rect.height)) == (283, 425) for p in doc))
+
+    def test_kit_nao_soma_a_metragem(self):
+        _, t = self._paginas([('ML', [('GEO2,15_1OOm2 / Geotextil', '', 2)])])
+        self.assertIn('Você comprou: 2 × 100 m²', t[1])
+        self.assertIn('KIT 2 UNIDADES · CADA UMA COM', t[1])
+        self.assertIn('cada uma: 46,51 m × 2,15 m = 100 m²', t[1])
+        self.assertNotIn('93,02', t[1])
+        self.assertNotIn('200 m²', t[1])
+
+    def test_duas_medidas_na_mesma_etiqueta_e_tres_em_duas(self):
+        a, b, c = ('GEO2,15_1OOm2 / G', '', 2), ('GEO2,3_7Om2 / G', '', 1), ('GEO2,15_35m2 / G', '', 1)
+        doc, t = self._paginas([('ML', [a, b])])
+        self.assertEqual(doc.page_count, 2)
+        for trecho in ('MANTA 1: 2 × 100 m² · largura 2,15 m', 'MANTA 2: 70 m² · largura 2,30 m', '30,43 m'):
+            self.assertIn(trecho, t[1])
+        doc, t = self._paginas([('ML', [a, b, c])])
+        self.assertEqual(doc.page_count, 3)
+        self.assertIn('ETIQUETA 1/2', t[1])
+        self.assertIn('ETIQUETA 2/2', t[2])
+        self.assertIn('MANTA 3: 35 m²', t[2])
+
+    def test_mesma_medida_em_duas_linhas_vira_kit(self):
+        mantas, fora = etiquetas.mantas_do_pedido({'itens': [self._item('G£02,15_5Om2'), self._item('GEO2,15_50m2', 2)]})
+        self.assertEqual((mantas, fora), ([{'larg': 2.15, 'm2': 50.0, 'qtd': 3}], []))
+
+    def test_sku_fora_do_padrao_avisa_e_nao_sai(self):
+        e = {'itens': [self._item('G£02,15_5Om2'), self._item('G£04,3_5Om2')]}
+        self.assertEqual(etiquetas.mantas_do_pedido(e), ([], ['GEO4,3_50m2']))
+        r = etiquetas.resumo([e])
+        self.assertEqual((r['mantas'], r['manta_fora']), (0, ['GEO4,3_50m2']))
+
+    def test_numero_grande_cabe_numa_linha(self):
+        doc, t = self._paginas([('ML', [('GEO2,15_12345,55m2 / G', '', 12)])])
+        self.assertIn('12.345,55 m² ÷ 2,15 m = 5.742,12 m', t[1])
+        for w in doc[1].get_text('words'):
+            self.assertTrue(w[0] >= 4 * MM - 1 and w[2] <= 96 * MM + 1, w)
 
 
 if __name__ == '__main__':

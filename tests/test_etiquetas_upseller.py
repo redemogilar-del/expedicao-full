@@ -11,6 +11,7 @@ import pymupdf as fitz
 import test_skus          # define as variáveis EXP_* de teste
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import app as app_mod
+import elisson
 import etiquetas
 import fontes
 
@@ -410,43 +411,6 @@ class TestShopeePadrao(unittest.TestCase):
         self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
 
 
-class TestEtiquetasElisson(TestRotas):
-    """Aba Etiquetas Elisson: mesma geração, histórico próprio e reimpressão exige quem reimprime + quem autoriza + motivo."""
-    def setUp(self):
-        super().setUp()
-        self.elisson = PlanilhaGeradas()
-        for nome in ('etiquetas_elisson_consultar', 'etiquetas_elisson_registrar'):
-            p = mock.patch.object(fontes, nome, side_effect=getattr(self.elisson, nome.rsplit('_', 1)[1]))
-            p.start()
-            self.addCleanup(p.stop)
-
-    def _ger(self, **campos):
-        return self.c.post('/api/etiquetas-elisson/gerar', data=dict(campos, arquivo=(io.BytesIO(self.pdf), 'etq.pdf'), impresso='09/12/2026 10:00'))
-
-    def test_pagina_e_menu(self):
-        html = self.c.get('/etiquetas-elisson').get_data(as_text=True)
-        self.assertIn('Etiquetas Elisson', html)
-        self.assertIn('href="/etiquetas-elisson"', self.c.get('/etiquetas').get_data(as_text=True))
-
-    def test_historico_proprio_e_bloqueio(self):
-        r = self._ger()
-        self.assertEqual(r.status_code, 200)
-        self.assertIn('elisson_grande_', r.headers['Content-Disposition'])
-        self.assertEqual((len(self.elisson.linhas), len(self.planilha.linhas)), (5, 0))     # não toca no histórico da UpSeller
-        self.assertEqual(self._ger().status_code, 409)
-        r = self._ger(autorizado_por='Maria', motivo='rasgou')                              # falta quem reimprime
-        self.assertEqual(r.status_code, 409)
-        self.assertEqual(len(self.elisson.linhas), 5)
-
-    def test_reimpressao_grava_quem_reimprimiu_e_quem_autorizou(self):
-        self._ger()
-        r = self._ger(autorizado_por='Maria Souza', motivo='rasgou na impressora', reimpresso_por='Elisson')
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.headers['X-Etiquetas-Reimpressas'], '5')
-        novas = self.elisson.linhas[5:]
-        self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['reimpresso_por'] == 'Elisson' and x['autorizado_por'] == 'Maria Souza' for x in novas))
-
-
 def pdf_com_declaracao(casos):
     """Etiqueta padrão (sem rodapé de SKU) seguida da Declaração de Conteúdo do UpSeller, como no PDF real de 10/12/2026.
     casos: (tipo, up, rastreio, itens) com tipo 'ML'/'SHOPEE'/'PERSONALIZADA'; itens = [(sku_linha1, sku_linha2, desc, var, qtd)]."""
@@ -470,6 +434,8 @@ def pdf_com_declaracao(casos):
         d.insert_text((68, 28), 'DECLARAÇÃO DE CONTEÚDO', fontsize=9)
         if rastreio:
             d.insert_text((68, 39), 'Código de Rastreamento: %s' % rastreio, fontsize=7)
+        d.insert_text((11, 60), 'REMETENTE', fontsize=7)
+        d.insert_text((11, 70), 'NOME: ' + ('EVOA Shopmix' if tipo == 'SHOPEE' else 'VOA Commerce ML'), fontsize=7)
         for x, t in ((11, 'Nº'), (26, 'SKU'), (86, 'DESCRIÇÃO'), (212, 'VARIAÇÃO'), (273, 'QTD')):
             d.insert_text((x, 102), t, fontsize=6)
         y = 114
@@ -485,6 +451,128 @@ def pdf_com_declaracao(casos):
         d.insert_text((238, y + 4), 'Total', fontsize=6)
         d.insert_text((284, y + 4), str(sum(i[4] for i in itens)), fontsize=6)
     return doc.tobytes()
+
+
+DROP = lambda m, q=1: [('DROP_BP5', '0_%dm2' % m, 'Manta Bidim', 'Branco', q)]
+CASOS_ELISSON = [('ML', 'UP2REA043505', '48725595158', DROP(10)), ('SHOPEE', 'UP2REA043915', 'BR264893912237Q', DROP(20, 2))]
+
+
+class TestEtiquetasElisson(unittest.TestCase):
+    """Aba Etiquetas Elisson: só entra etiqueta dele, não sai sem SKU, não repete e a planilha guarda a loja dele."""
+    def setUp(self):
+        app_mod.app.config['TESTING'] = True
+        self.c = app_mod.app.test_client()
+        self.assertEqual(self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'}).status_code, 302)
+        self.planilha, self.elisson = PlanilhaGeradas(), PlanilhaGeradas()
+        for aba, pl in (('geradas', self.planilha), ('elisson', self.elisson)):
+            for acao in ('consultar', 'registrar'):
+                p = mock.patch.object(fontes, 'etiquetas_%s_%s' % (aba, acao), side_effect=getattr(pl, acao))
+                p.start()
+                self.addCleanup(p.stop)
+        self.pdf = pdf_com_declaracao(CASOS_ELISSON)
+
+    def _post(self, rota, pdf=None, **campos):
+        return self.c.post(rota, data=dict(campos, arquivo=(io.BytesIO(pdf or self.pdf), 'etq.pdf'), impresso='09/12/2026 10:00'))
+
+    def _ger(self, pdf=None, **campos):
+        return self._post('/api/etiquetas-elisson/gerar', pdf, **campos)
+
+    def test_pagina_e_menu(self):
+        html = self.c.get('/etiquetas-elisson').get_data(as_text=True)
+        self.assertIn('Permitir e preencher o SKU', html)
+        self.assertIn('DROP_BP50_10m2,', html)
+        outra = self.c.get('/etiquetas').get_data(as_text=True)
+        self.assertIn('href="/etiquetas-elisson"', outra)
+        self.assertNotIn('Permitir e preencher o SKU', outra)
+
+    def test_grava_a_loja_dele_e_ignora_a_conta_da_tela(self):
+        r = self._ger(extras=json.dumps({'0': {'conta': 'ML19', 'pedido': '2000016498025605'}}))
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('elisson_grande_', r.headers['Content-Disposition'])
+        self.assertEqual([(x['conta'], x['envio'], x['skus']) for x in self.elisson.linhas],
+                         [('VOA Commerce ML', '48725595158', 'DROP_BP50_10m2 x1'), ('EVOA Shopmix', 'BR264893912237Q', 'DROP_BP50_20m2 x2')])
+        self.assertEqual(self.planilha.linhas, [])
+
+    def test_recusa_etiqueta_nossa_mesmo_misturada(self):
+        nossa = pdf_upseller(CASOS[:1])
+        doc = fitz.open(stream=self.pdf, filetype='pdf')
+        doc.insert_pdf(fitz.open(stream=nossa, filetype='pdf'))
+        for pdf in (nossa, doc.tobytes()):
+            for rota, campos in (('/api/etiquetas-elisson/gerar', {}), ('/api/etiquetas/ler', {'prefixo': 'elisson'}), ('/api/etiquetas/pequena', {'prefixo': 'elisson'})):
+                r = self._post(rota, pdf, **campos)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn('UP51A', r.get_json()['error'])
+        self.assertEqual(self.elisson.linhas, [])
+
+    def test_nossa_aba_recusa_etiqueta_dele(self):
+        for rota in ('/api/etiquetas/ler', '/api/etiquetas/gerar', '/api/etiquetas/pequena'):
+            r = self._post(rota)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('aba Etiquetas Elisson', r.get_json()['error'])
+        self.assertEqual(self.planilha.linhas, [])
+
+    def test_sem_sku_ou_sku_de_fora_nao_sai(self):
+        casos = [CASOS_ELISSON[0], ('ML', 'UP2REA043600', '48725590000', []), ('ML', 'UP2REA043601', '48725590001', [('OUTRA_', 'COISA', 'x', '', 1)])]
+        pdf = pdf_com_declaracao(casos)
+        r = self._ger(pdf)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('sem SKU certo', r.get_json()['error'])
+        self.assertEqual(self._post('/api/etiquetas/pequena', pdf, prefixo='elisson').status_code, 400)
+        self.assertEqual(self._ger(pdf, pular='[2, 4]').status_code, 200)            # a certa sai
+        self.assertEqual(len(self.elisson.linhas), 1)
+
+    def test_sku_manual_so_da_lista_e_com_nome(self):
+        pdf = pdf_com_declaracao([('ML', 'UP2REA043600', '48725590000', [])])
+        certo = {'itens': [{'sku': 'DROP_VP50_30m2', 'qtd': 2}], 'quem': 'Maria'}
+        for ruim in ({**certo, 'quem': ''}, {**certo, 'itens': [{'sku': 'ACR_05', 'qtd': 1}]}, {**certo, 'itens': [{'sku': 'DROP_VP50_30m2', 'qtd': 0}]}, {**certo, 'itens': []}, 'x'):
+            self.assertEqual(self._ger(pdf, manuais=json.dumps({'0': ruim})).status_code, 400)
+        self.assertEqual(self._ger(pdf, manuais=json.dumps({'0': certo})).status_code, 200)
+        self.assertEqual(self.elisson.linhas[0]['skus'], 'DROP_VP50_30m2 x2 [SKU manual: Maria]')
+
+    def test_sku_manual_nao_troca_o_que_veio_certo(self):
+        self._ger(manuais=json.dumps({'0': {'itens': [{'sku': 'DROP_VP50_5m2', 'qtd': 1}], 'quem': 'Maria'}}))
+        self.assertEqual(self.elisson.linhas[0]['skus'], 'DROP_BP50_10m2 x1')
+
+    def test_mesma_etiqueta_duas_vezes_no_pdf_sai_uma(self):
+        pdf = pdf_com_declaracao(CASOS_ELISSON + CASOS_ELISSON[:1])
+        self.assertEqual(self._post('/api/etiquetas/ler', pdf, prefixo='elisson').get_json()['copias'], [4])
+        self.assertEqual(self._ger(pdf).status_code, 200)
+        self.assertEqual(len(self.elisson.linhas), 2)
+
+    def test_reimpressao_grava_quem_reimprimiu_e_quem_autorizou(self):
+        self._ger()
+        self.assertEqual(self._ger().status_code, 409)
+        self.assertEqual(self._ger(autorizado_por='Maria', motivo='rasgou').status_code, 409)     # falta quem reimprime
+        self.assertEqual(len(self.elisson.linhas), 2)
+        r = self._ger(autorizado_por='Maria Souza', motivo='rasgou na impressora', reimpresso_por='Elisson')
+        self.assertEqual((r.status_code, r.headers['X-Etiquetas-Reimpressas']), (200, '2'))
+        self.assertTrue(all(x['tipo'] == 'REIMPRESSAO' and x['reimpresso_por'] == 'Elisson' and x['autorizado_por'] == 'Maria Souza' for x in self.elisson.linhas[2:]))
+
+
+class TestRegrasElisson(unittest.TestCase):
+    def test_de_quem_e(self):
+        nf = '35261258783900000132550010000282441240888697'
+        self.assertEqual(elisson.por_que_nao_e_dele(elisson.sinais('UP2REA043505 10/12/2026')), '')
+        self.assertEqual(elisson.por_que_nao_e_dele(elisson.sinais('Pedido\n' + nf)), '')                       # sem nº do UpSeller, vale a nota dele
+        for t in ('', 'Pedido: 261210FHNS7WY9', 'UP51AX070059\nEVOA Shopmix', 'UP2REA043505\nMOGICOR DISTRIBUIDORA LTD #1259113738',
+                  nf.replace('58783900000132', '44980935000157')):
+            self.assertNotEqual(elisson.por_que_nao_e_dele(elisson.sinais(t)), '', t)
+
+    def test_loja(self):
+        def loja(t, plat='ML'):
+            return elisson.loja({'sinais': elisson.sinais(t), 'plataforma': plat})
+        self.assertEqual(loja('VOA Commerce #2205189699'), 'VOA Commerce ML')
+        self.assertEqual(loja('E-VOA Shopmix'), 'EVOA Shopmix')
+        self.assertEqual(loja('VOA Commerce\nREMETENTE\nNOME: VOA Commerce Shop\n', 'SHOPEE'), 'VOA Commerce Shop')   # a declaração manda
+        self.assertEqual(loja('REMETENTE\nNOME: Loja Nova do Elisson Ltda\n'), 'Loja Nova do Elisson'[:20])
+        self.assertEqual(loja('UP2REA043505', 'SHOPEE'), 'Elisson Shopee')
+
+    def test_sku(self):
+        for s, certo in (('DROP_BP50_10m2', 'DROP_BP50_10m2'), ('DROP_BP50 80 m2', 'DROP_BP50_80m2'), ('DROP_VP50-1,5_150m2', 'DROP_VP50_150m2'),
+                         ('BP50_10m2', ''), ('DROP_BP60_10m2', ''), ('', '')):
+            self.assertEqual(elisson.sku_certo(s), certo)
+        self.assertEqual(elisson.sku_certo(etiquetas.sku_legivel('DR0P_VP5O-1,5_15Om2')), 'DROP_VP50_150m2')
+        self.assertEqual(len(elisson.SKUS), 25)
 
 
 class TestDeclaracaoDeConteudo(unittest.TestCase):

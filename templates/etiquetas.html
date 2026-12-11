@@ -2,8 +2,8 @@
 {% block titulo %}{{ 'Etiquetas Elisson' if elisson else 'Etiquetas UpSeller' }} — Expedição Mogilar{% endblock %}
 {% block corpo %}
 <h1>{{ 'Etiquetas Elisson' if elisson else 'Etiquetas UpSeller' }}</h1>
-<div id="eRaiz" data-elisson="{{ '1' if elisson else '0' }}" hidden></div>
-{% if elisson %}<p class="aviso"><b>Área exclusiva do Elisson.</b> Funciona igual à aba Etiquetas UpSeller, mas com histórico próprio (aba <b>Etiquetas Elisson</b> da planilha). Etiqueta já impressa por aqui fica <b>barrada</b>: para reimprimir é preciso informar <b>quem está reimprimindo</b>, <b>quem autorizou</b> e o <b>motivo</b>. Esses nomes, a data e a hora ficam anotados na planilha.</p>{% endif %}
+<div id="eRaiz" data-elisson="{{ '1' if elisson else '0' }}" data-skus="{{ (skus_elisson or [])|join(',') }}" hidden></div>
+{% if elisson %}<p class="aviso"><b>Área exclusiva do Elisson.</b> Só entra PDF com etiquetas <b>dele</b> (nº do UpSeller <b>UP2REA</b>, lojas VOA Commerce e EVOA Shopmix): se houver uma etiqueta de outra conta, o arquivo é recusado. Etiqueta <b>sem SKU</b>, ou com SKU que não é das mantas dele, <b>não sai</b> até alguém preencher o SKU. A planilha (aba <b>Etiquetas Elisson</b>) guarda a loja dele, o SKU e a quantidade. Etiqueta já impressa por aqui fica <b>barrada</b>: para reimprimir é preciso informar <b>quem está reimprimindo</b>, <b>quem autorizou</b> e o <b>motivo</b>. Esses nomes, a data e a hora ficam anotados na planilha.</p>{% endif %}
 <p class="suave">Anexe o PDF de etiquetas baixado do UpSeller. O painel devolve um PDF novo, 10x15, com <b>metade a etiqueta original</b> e <b>metade o SKU grande</b> (em letras normais), a quantidade em destaque e cada produto separado. As etiquetas saem em <b>ordem alfabética de SKU</b>, agrupadas pela família (começo do SKU), com a numeração da sequência. Junto sai um <b>segundo PDF com etiquetas pequenas 40x40</b>: 2 por venda (uma para colar DENTRO e outra FORA da embalagem), na mesma ordem e numeração, só com SKU e quantidade bem grandes, para conferir quando houver devolução. Venda de <b>manta geotêxtil</b> (SKU que começa com GEO) sai com mais uma etiqueta no PDF grande, logo depois da etiqueta do pedido: ela explica ao cliente a conta da metragem (m² ÷ largura = metros lineares). Todas as etiquetas trazem a data e a hora da impressão. Os arquivos saem como <b>grande_data_hora</b> e <b>pequena_data_hora</b>. Cada etiqueta gerada fica anotada na planilha (aba <b>{{ 'Etiquetas Elisson' if elisson else 'Etiquetas geradas' }}</b>). Se uma etiqueta já foi gerada antes, ela fica barrada (as outras saem normalmente) e só sai de novo com a autorização de alguém (nome e motivo, também anotados). Nada é alterado no UpSeller, no Mercado Livre nem na Shopee.</p>
 
 <section class="cartao">
@@ -23,6 +23,21 @@
 
 <p id="eMsg" class="aviso" hidden role="status"></p>
 <div id="eProg" class="progresso" hidden><div id="eBarra"></div><span id="eProgTxt"></span></div>
+
+{% if elisson %}<section id="eFalta" class="cartao" hidden>
+  <h2>Etiquetas paradas: falta o SKU certo</h2>
+  <p id="eFaltaTxt"></p>
+  <div class="tabela-caixa">
+    <table><thead><tr><th>Pág. no PDF</th><th>Loja</th><th>Pedido / envio</th><th>Por que parou</th><th class="eManual" hidden>SKU e quantidade</th></tr></thead><tbody id="eFaltaCorpo"></tbody></table>
+  </div>
+  <div class="acoes"><button id="ePermitir">Permitir e preencher o SKU à mão</button></div>
+  <div id="eFaltaForm" hidden>
+    <p class="suave">Confira o SKU no pedido do UpSeller antes de escolher: é esse SKU que será embalado e cobrado do Elisson. O seu nome fica anotado na planilha.</p>
+    <div class="barra"><label class="inline-campo">Quem está preenchendo <input type="text" id="eFaltaNome" maxlength="60" autocomplete="name" placeholder="Seu nome"></label></div>
+    <p id="eFaltaErro" class="aviso erro" hidden></p>
+    <div class="acoes"><button class="primario" id="eLiberar">Gerar com o SKU preenchido</button></div>
+  </div>
+</section>{% endif %}
 
 <section id="eAut" class="cartao" hidden>
   <h2>Etiquetas barradas: já geradas antes</h2>

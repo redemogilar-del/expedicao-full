@@ -13,6 +13,7 @@ import unicodedata
 
 import pymupdf as fitz   # PyMuPDF
 
+import elisson
 import fontes
 import skus
 
@@ -246,7 +247,7 @@ def _ler_pagina(pg, n):
         r = _RE_RASTREIO.search(texto)
         ups = _RE_UPSELLER.search(texto)
         return {'pagina': n, 'declaracao': True, 'itens': itens_declaracao(pg),
-                'rastreio': r.group(1) if r else '', 'upseller': ups.group(1) if ups else ''}
+                'rastreio': r.group(1) if r else '', 'upseller': ups.group(1) if ups else '', 'sinais': elisson.sinais(texto)}
     cont, itens = _rodape(texto)
     plat = plataforma(texto)
     env = _RE_ENVIO.search(texto)
@@ -264,7 +265,7 @@ def _ler_pagina(pg, n):
         'itens': itens, 'total_itens': (cont or {}).get('total') or sum(i['qtd'] for i in itens),
         'envio': re.sub(r'\s', '', env.group(1)) if env else '', 'pedido': pedido, 'upseller': ups.group(1) if ups else '',
         'despachar': desp.group(1).strip() if desp else '', 'deadline': dl.group(1) if dl else '',
-        'grupo': _grupo_dos_itens(itens), 'lido': bool(itens),
+        'grupo': _grupo_dos_itens(itens), 'lido': bool(itens), 'sinais': elisson.sinais(texto),
     }
 
 
@@ -300,7 +301,7 @@ def juntar_declaracoes(paginas):
     etiqueta logo antes. O SKU que já veio na própria etiqueta (personalizada) manda."""
     etqs = [p for p in paginas if not p.get('declaracao')]
     for k, d in enumerate(paginas):
-        if not d.get('declaracao') or not d['itens']:
+        if not d.get('declaracao'):
             continue
         alvo = None
         if d['upseller']:
@@ -309,7 +310,10 @@ def juntar_declaracoes(paginas):
             alvo = next((e for e in etqs if e.get('envio') and e['envio'] == d['rastreio']), None)
         if alvo is None and k > 0 and not paginas[k - 1].get('declaracao') and not paginas[k - 1].get('upseller') and not d['upseller']:
             alvo = paginas[k - 1]
-        if alvo is None or alvo.get('itens'):
+        if alvo is None:
+            continue
+        alvo['sinais'] = elisson.juntar_sinais(alvo.get('sinais') or {}, d.get('sinais') or {})
+        if alvo.get('itens') or not d['itens']:
             continue
         alvo['itens'] = d['itens']
         alvo['total_itens'] = sum(i['qtd'] for i in d['itens'])

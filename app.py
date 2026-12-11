@@ -5,10 +5,12 @@ Todo o processamento é feito a partir dos arquivos enviados pela pessoa; nada �
 e nada é alterado no Mercado Livre.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import json
 import logging
 import os
 import re
+import threading
 from datetime import datetime, timedelta
 from io import BytesIO
 from urllib.parse import urlparse
@@ -21,6 +23,7 @@ import envios
 import etiquetas
 import conhecimento
 import divididas
+import elisson
 import fontes
 import precos
 import shopee
@@ -147,7 +150,7 @@ def etiquetas_pagina():
 
 @app.get('/etiquetas-elisson')
 def etiquetas_elisson_pagina():
-    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas-elisson', max_paginas=etiquetas.MAX_PAGINAS, elisson=True)
+    return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas-elisson', max_paginas=etiquetas.MAX_PAGINAS, elisson=True, skus_elisson=elisson.SKUS)
 
 
 @app.get('/vendas')
@@ -219,8 +222,8 @@ def api_etiquetas_ler():
     """Lê o PDF do UpSeller: uma etiqueta por página, com SKUs e quantidades do rodapé. Nada é gravado.
     Com `extras` (os produtos achados na Shopee), devolve a lista já completa e na ordem em que o PDF vai sair."""
     try:
-        etqs = etiquetas.aplicar_extras(etiquetas.ler(_pdf_etiquetas()), _extras_etiquetas())
-        return jsonify(ok=True, etiquetas=etqs, resumo=etiquetas.resumo(etqs))
+        etqs, copias = _ler_etiquetas(_pdf_etiquetas())
+        return jsonify(ok=True, etiquetas=etqs, resumo=etiquetas.resumo(etqs), copias=copias)
     except Exception as exc:
         return _erro_etiquetas(exc)
 
@@ -269,6 +272,7 @@ def api_etiquetas_ml():
 
 
 MIN_AUTORIZA_NOME, MIN_AUTORIZA_MOTIVO = 2, 3
+_TRAVA_ELISSON = threading.Lock()
 _RE_IMPRESSO = re.compile(r'^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$')
 
 
@@ -280,6 +284,36 @@ def _extras_etiquetas():
     return extras if isinstance(extras, dict) else {}
 
 
+def _paginas_texto(lista):
+    ps = sorted(x + 1 for x in lista)
+    return ', '.join(map(str, ps[:15])) + (' e mais %d' % (len(ps) - 15) if len(ps) > 15 else '')
+
+
+def _ler_etiquetas(dados):
+    """Lê o PDF e aplica a barreira da aba (rota do Elisson ou campo `prefixo=elisson` = aba Etiquetas Elisson) -> (etiquetas, páginas repetidas).
+    Na aba do Elisson só entra etiqueta que é dele com certeza; na nossa, etiqueta dele é recusada. Um PDF com alguma
+    etiqueta da outra aba é recusado inteiro: é sinal de arquivo trocado."""
+    etqs, hora = etiquetas.ler(dados), (request.form.get('hora') or '').strip()
+    if request.form.get('prefixo') != 'elisson' and not request.path.startswith('/api/etiquetas-elisson/'):
+        dele = [e['pagina'] for e in etqs if elisson.e_dele(e)]
+        if dele:
+            raise etiquetas.PdfInvalido('Este PDF tem %d etiqueta(s) do Elisson (página %s). Nada foi gerado. Use a aba Etiquetas Elisson: '
+                                        'é lá que elas ficam anotadas para a cobrança.' % (len(dele), _paginas_texto(dele)))
+        return etiquetas.aplicar_extras(etqs, _extras_etiquetas(), hora), []
+    try:
+        manuais = json.loads(request.form.get('manuais') or '{}')
+    except ValueError:
+        manuais = {}
+    total = len(etqs)
+    etqs, fora, copias = elisson.preparar(etqs, manuais if isinstance(manuais, dict) else {})
+    if fora:
+        raise etiquetas.PdfInvalido('Arquivo recusado: %d de %d etiqueta(s) não são do Elisson (página %s). Motivo: %s. Nada foi gerado. '
+                                    'Se são das nossas lojas, use a aba Etiquetas UpSeller; se são dele, baixe o PDF de novo na conta dele do UpSeller.'
+                                    % (len(fora), total, _paginas_texto(x['pagina'] for x in fora), fora[0]['motivo']))
+    # nada da tela (conta, pedido, SKU) entra aqui: as nossas contas do ML e da Shopee não enxergam as vendas dele
+    return etiquetas.aplicar_extras(etqs, {}, hora), copias
+
+
 def _form_etiquetas():
     """Lê o PDF, os extras da tela (conta/pedido/coleta do ML, produtos da Shopee) e a data/hora da impressão (a da tela, para os dois
     arquivos saírem com a mesma; sem ela, a do servidor no horário de Brasília)."""
@@ -287,7 +321,7 @@ def _form_etiquetas():
     impresso = (request.form.get('impresso') or '').strip()
     if not _RE_IMPRESSO.match(impresso):
         impresso = datetime.now(FUSO).strftime('%d/%m/%Y %H:%M')
-    etqs = etiquetas.aplicar_extras(etiquetas.ler(dados), _extras_etiquetas(), (request.form.get('hora') or '').strip())
+    etqs, _ = _ler_etiquetas(dados)
     try:
         pular = {int(x) for x in json.loads(request.form.get('pular') or '[]')}
     except (ValueError, TypeError):
@@ -296,6 +330,10 @@ def _form_etiquetas():
         etqs = etiquetas.ordenar([e for e in etqs if e['pagina'] not in pular])
         if not etqs:
             raise envios.ArquivoInvalido('Todas as etiquetas deste PDF já foram geradas antes. Para gerar de novo, peça a autorização.')
+    sem = [e for e in etqs if e.get('falta_sku')]
+    if sem:
+        raise envios.ArquivoInvalido('%d etiqueta(s) do Elisson sem SKU certo (página %s: %s). Elas não saem sem o SKU: preencha o SKU na tela.'
+                                     % (len(sem), _paginas_texto(e['pagina'] for e in sem), sem[0]['falta_sku']))
     return dados, etqs, impresso
 
 
@@ -334,45 +372,50 @@ def api_etiquetas_elisson_gerar():
     return _gerar_etiquetas(True)
 
 
-def _gerar_etiquetas(elisson):
+def _gerar_etiquetas(aba_elisson):
+    with (_TRAVA_ELISSON if aba_elisson else nullcontext()):       # duas pessoas com o mesmo PDF: a segunda já encontra o registro da primeira
+        return _gerar_etiquetas_aba(aba_elisson)
+
+
+def _gerar_etiquetas_aba(aba_elisson):
     try:
         dados, etqs, impresso = _form_etiquetas()
         quem = ' '.join((request.form.get('autorizado_por') or '').split())[:80]
         motivo = ' '.join((request.form.get('motivo') or '').split())[:300]
-        resp_reimp = ' '.join((request.form.get('reimpresso_por') or '').split())[:80] if elisson else ''
-        consulta = fontes.etiquetas_elisson_consultar if elisson else fontes.etiquetas_geradas_consultar
-        registra = fontes.etiquetas_elisson_registrar if elisson else fontes.etiquetas_geradas_registrar
+        resp_reimp = ' '.join((request.form.get('reimpresso_por') or '').split())[:80] if aba_elisson else ''
+        consulta = fontes.etiquetas_elisson_consultar if aba_elisson else fontes.etiquetas_geradas_consultar
+        registra = fontes.etiquetas_elisson_registrar if aba_elisson else fontes.etiquetas_geradas_registrar
         chaves = [{'pedido': e.get('pedido') or '', 'envio': e.get('envio') or '', 'upseller': e.get('upseller') or ''} for e in etqs]
         consultar = [i for i, k in enumerate(chaves) if any(k.values())]
         achados = consulta([chaves[i] for i in consultar]) if consultar else {}
         repetidas = {consultar[i]: v for i, v in achados.items()}
-        faltam = (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO or (elisson and len(resp_reimp) < MIN_AUTORIZA_NOME))
+        faltam = (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO or (aba_elisson and len(resp_reimp) < MIN_AUTORIZA_NOME))
         if repetidas and faltam:
             lista = [dict(v, pagina=etqs[i]['pagina'], seq=etqs[i].get('seq'), pedido=etqs[i].get('pedido') or '', envio=etqs[i].get('envio') or '',
                           conta=etqs[i].get('conta') or '', skus=', '.join(x['sku'] for x in etqs[i].get('itens') or []))
                      for i, v in sorted(repetidas.items())]
             erro = ('%d de %d etiqueta(s) já foram geradas antes. Para gerar de novo, escreva %squem autoriza e o motivo, '
-                    'ou gere só as novas.' % (len(lista), len(etqs), 'quem está reimprimindo, ' if elisson else ''))
+                    'ou gere só as novas.' % (len(lista), len(etqs), 'quem está reimprimindo, ' if aba_elisson else ''))
             if quem or motivo or resp_reimp:
                 erro = ('Para gerar de novo, escreva o seu nome (quem reimprime), o nome de quem autoriza e o motivo (2 letras ou mais nos nomes, 3 no motivo).'
-                        if elisson else 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).')
+                        if aba_elisson else 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).')
             return jsonify(ok=False, error=erro, repetidas=lista, total=len(etqs)), 409
         pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1', impresso=impresso)
-        nome = _nome_arquivo(('elisson_' if elisson else '') + ('grande_reimpressao' if repetidas else 'grande'), impresso)
+        nome = _nome_arquivo(('elisson_' if aba_elisson else '') + ('grande_reimpressao' if repetidas else 'grande'), impresso)
         regs = []
         for i, e in enumerate(etqs):
             if not any(chaves[i].values()):
                 continue
             reimp = i in repetidas
             reg = dict(chaves[i], tipo='REIMPRESSAO' if reimp else 'GERADA', conta=e.get('conta') or '', plataforma=e.get('plataforma') or '',
-                       skus=', '.join('%s x%s' % (x['sku'], x['qtd']) for x in e.get('itens') or [])[:300], arquivo=nome,
+                       skus=elisson.texto_skus(e), arquivo=nome,
                        autorizado_por=quem if reimp else '', motivo=motivo if reimp else '')
-            if elisson:
+            if aba_elisson:
                 reg['reimpresso_por'] = resp_reimp if reimp else ''
             regs.append(reg)
         if regs:
             registra(regs)
-        log.info('ETIQUETAS%s geradas: %d (reimpressas com autorização: %d%s)', ' ELISSON' if elisson else '', len(etqs), len(repetidas),
+        log.info('ETIQUETAS%s geradas: %d (reimpressas com autorização: %d%s)', ' ELISSON' if aba_elisson else '', len(etqs), len(repetidas),
                  ', por %s, autorizado por %s' % (resp_reimp or '-', quem) if repetidas else '')
         resp = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
         resp.headers['X-Etiquetas-Reimpressas'] = str(len(repetidas))

@@ -10,6 +10,7 @@ const el = (tag, props, ...filhos) => {
 const ELISSON = $('eRaiz') && $('eRaiz').dataset.elisson === '1', API_GERAR = ELISSON ? '/api/etiquetas-elisson/gerar' : '/api/etiquetas/gerar', ABA = ELISSON ? 'Etiquetas Elisson' : 'Etiquetas geradas';
 const LOTE_ML = 20, LOTE_SHOPEE = 50, CHAVE_HORA = 'exp_etq_hora';
 let AVISO_ML = '', AVISO_SHOPEE = '', ARQ = null, ETQS = [], EXTRAS = {}, OCUPADO = false;
+let MANUAIS = {}, COPIAS = [];   // Elisson: SKU digitado à mão {pagina: {itens, quem}} e páginas repetidas no mesmo PDF
 let AUT = null, PULAR = [];     // autorização de reimpressão (nome + motivo) ou páginas a pular ("só as novas"); valem para UMA geração
 
 function mensagem(texto, tipo){ const m = $('eMsg'); m.textContent = texto || ''; m.hidden = !texto; m.className = 'aviso' + (tipo ? ' ' + tipo : ''); }
@@ -28,6 +29,7 @@ async function json(url, corpo){
 }
 function formulario(extra){
   const fd = new FormData(); fd.append('arquivo', ARQ);
+  if (ELISSON) { fd.append('prefixo', 'elisson'); fd.append('manuais', JSON.stringify(MANUAIS)); }
   for (const [k, v] of Object.entries(extra || {})) fd.append(k, v);
   return fd;
 }
@@ -51,14 +53,17 @@ alvo.addEventListener('drop', e => escolher(e.dataTransfer.files[0]));
 
 // ---------- fluxo: ler -> Shopee (SKU) -> Mercado Livre -> gerar ----------
 async function processar(){
-  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = ''; AVISO_SHOPEE = ''; AUT = null; PULAR = []; $('eAut').hidden = true;
+  OCUPADO = true; $('eResultado').hidden = true; mensagem(''); ETQS = []; EXTRAS = {}; AVISO_ML = ''; AVISO_SHOPEE = ''; AUT = null; PULAR = []; MANUAIS = {}; COPIAS = []; $('eAut').hidden = true;
+  if (ELISSON) $('eFalta').hidden = true;
   try {
     progresso('Lendo as etiquetas do PDF…', 5);
     const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario()}));
-    ETQS = d.etiquetas;
+    ETQS = d.etiquetas; COPIAS = d.copias || [];
     desenhar(d.resumo);
-    await buscarShopee();
-    await buscarMl();
+    if (ELISSON) {                 // as vendas são das contas dele: as nossas não enxergam, então não consulta nada
+      mostrarFalta();
+      if (ETQS.length && ETQS.every(e => e.falta_sku)) { progresso(null); mensagem('Nenhuma etiqueta foi gerada: todas estão sem o SKU certo. Veja o quadro abaixo.', 'erro'); return; }
+    } else { await buscarShopee(); await buscarMl(); }
     await gerar();
   } catch (e) {
     progresso(null); mensagem(e.message, 'erro');
@@ -128,7 +133,6 @@ class JaGeradas extends Error { constructor(d){ super(d.error); this.dados = d; 
 async function baixarPdf(rota, chave, padrao, impresso){
   const campos = {extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso, pular: JSON.stringify(PULAR)};
   if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; campos.reimpressao = '1'; if (ELISSON) campos.reimpresso_por = AUT.resp; }
-  if (ELISSON) campos.prefixo = 'elisson';
   const r = await fetch(rota, {method: 'POST', body: formulario(campos)});
   if (r.status === 409) { let d = null; try { d = await r.json(); } catch (e) {} if (d && d.repetidas) throw new JaGeradas(d); }
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
@@ -145,7 +149,7 @@ let REIMPRESSAS = 0, MANTAS = 0, MANTA_FORA = [], BARRADAS = null;    // BARRADA
 // abre o quadro de autorização (nome + motivo); autorizadas, saem depois num PDF só delas.
 async function gerar(){
   const impresso = agora(), reimpressao = !!AUT;
-  if (!reimpressao) { $('eAut').hidden = true; BARRADAS = null; }
+  if (!reimpressao) { $('eAut').hidden = true; BARRADAS = null; PULAR = [...new Set([...PULAR, ...semSkuCerto()])]; }
   progresso(reimpressao ? 'Gerando as etiquetas autorizadas…' : 'Conferindo na planilha se alguma etiqueta já foi gerada e montando o PDF (10x15)…', 75);
   try {
     await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
@@ -154,7 +158,7 @@ async function gerar(){
     if (reimpressao) throw new Error(e.message);                 // nome/motivo recusados: mostra o motivo
     BARRADAS = e.dados;
     if (BARRADAS.repetidas.length >= BARRADAS.total) { progresso(null); pedirAutorizacao(); return; }   // todas repetidas: só o quadro
-    PULAR = BARRADAS.repetidas.map(x => x.pagina);                // as novas saem agora, sem as repetidas
+    PULAR = [...new Set([...PULAR, ...BARRADAS.repetidas.map(x => x.pagina)])];                // as novas saem agora, sem as repetidas
     await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   }
   $('eBaixar').disabled = false;
@@ -162,7 +166,7 @@ async function gerar(){
   await baixarPdf('/api/etiquetas/pequena', 'conf', 'pequena.pdf', impresso);
   $('eBaixarConf').disabled = false;
   progresso(null);
-  const semSku = ETQS.filter(e => !e.itens.length).length, qtd = ETQS.length - PULAR.length;
+  const semSku = ELISSON ? 0 : ETQS.filter(e => !e.itens.length).length, paradas = semSkuCerto().length, qtd = ETQS.length - PULAR.length;
   const quem = AUT ? (ELISSON ? AUT.resp + ', autorizado por ' + AUT.nome : AUT.nome) : '';
   AUT = null; PULAR = [];           // a próxima geração confere de novo
   const manta = MANTAS ? ' ' + MANTAS + ' venda(s) de manta geotêxtil: a etiqueta da metragem está no PDF grande, logo depois da etiqueta do pedido.' : '';
@@ -174,7 +178,8 @@ async function gerar(){
   }
   const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '.' + manta + ' Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
-  const atencao = barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
+  const avisoElisson = (paradas ? 'Atenção: ' + paradas + ' etiqueta(s) NÃO saíram porque falta o SKU certo (veja o quadro abaixo). ' : '') + (COPIAS.length ? COPIAS.length + ' página(s) eram cópia de outra etiqueta deste mesmo PDF e saíram uma vez só. ' : '');
+  const atencao = avisoElisson + barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
   mensagem(atencao + txt, atencao ? '' : 'ok');
   if (BARRADAS) pedirAutorizacao(true);
 }
@@ -198,7 +203,7 @@ function pedirAutorizacao(novasSairam){
   $('eAutorizar').textContent = 'Autorizar e gerar as ' + n + ' barrada(s)';
   $('eAutErro').hidden = true;
   $('eAut').hidden = false;
-  if (!novasSairam) mensagem('Atenção: todas as etiquetas deste PDF já foram geradas antes. Nada foi baixado.', 'erro');
+  if (!novasSairam) mensagem('Atenção: ' + (semSkuCerto().length ? 'as etiquetas com SKU certo já foram geradas antes e as outras ' + semSkuCerto().length + ' estão paradas por falta do SKU (veja os quadros abaixo).' : 'todas as etiquetas deste PDF já foram geradas antes.') + ' Nada foi baixado.', 'erro');
   $('eAut').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 async function gerarDeNovo(){
@@ -218,6 +223,56 @@ $('eAutorizar').onclick = () => {
 };
 $('eAutCancelar').onclick = () => { $('eAut').hidden = true; BARRADAS = null; mensagem('As etiquetas barradas não foram geradas.'); };
 
+// ---------- Elisson: etiqueta sem o SKU certo fica parada até alguém preencher ----------
+function semSkuCerto(){ return ETQS.filter(e => e.falta_sku).map(e => e.pagina); }
+function linhaManual(){
+  const sel = el('select', {class: 'eSku', ariaLabel: 'SKU'}, el('option', {value: ''}, 'Escolha o SKU'), ...$('eRaiz').dataset.skus.split(',').map(s => el('option', {value: s}, s)));
+  return el('div', {class: 'barra eItem'}, sel, el('label', {class: 'inline-campo'}, 'Qtd ', el('input', {type: 'number', class: 'eQtd', min: 1, max: 999, value: 1})));
+}
+function mostrarFalta(){
+  const lista = ETQS.filter(e => e.falta_sku), corpo = $('eFaltaCorpo'); corpo.replaceChildren();
+  $('eFalta').hidden = !lista.length;
+  if (!lista.length) return;
+  $('eFaltaTxt').textContent = lista.length + ' etiqueta(s) não saem enquanto o SKU não estiver certo. O melhor é arrumar no UpSeller e baixar o PDF de novo, com a Declaração de Conteúdo. Se não der, preencha aqui.';
+  $('ePermitir').hidden = false; $('eFaltaForm').hidden = true; $('eFaltaErro').hidden = true;
+  document.querySelector('#eFalta th.eManual').hidden = true;
+  for (const e of lista) {
+    const itens = el('div', {}, linhaManual()), mais = el('button', {type: 'button'}, '+ outro produto');
+    mais.onclick = () => { if (itens.children.length < 8) itens.append(linhaManual()); };
+    const tr = el('tr', {}, el('td', {}, e.pagina + 1), el('td', {}, e.conta), el('td', {}, e.pedido || e.envio || '', el('div', {class: 'suave pequeno'}, e.upseller)), el('td', {}, e.falta_sku), el('td', {class: 'eManual', hidden: true}, itens, mais));
+    tr.dataset.pagina = e.pagina; corpo.append(tr);
+  }
+}
+async function liberarManual(){
+  const quem = $('eFaltaNome').value.trim(), novos = {};
+  const recusa = t => { $('eFaltaErro').textContent = t; $('eFaltaErro').hidden = false; };
+  for (const tr of $('eFaltaCorpo').children) {
+    const itens = [...tr.querySelectorAll('.eItem')].map(d => ({sku: d.querySelector('.eSku').value, qtd: Number(d.querySelector('.eQtd').value)})).filter(i => i.sku);
+    if (itens.some(i => !Number.isInteger(i.qtd) || i.qtd < 1 || i.qtd > 999)) return recusa('Confira a quantidade da página ' + (Number(tr.dataset.pagina) + 1) + ' (de 1 a 999).');
+    if (itens.length) novos[tr.dataset.pagina] = {itens, quem};
+  }
+  const paginas = Object.keys(novos);
+  if (!paginas.length) return recusa('Escolha o SKU de pelo menos uma etiqueta.');
+  if (quem.length < 2) return recusa('Escreva o nome de quem está preenchendo.');
+  OCUPADO = true; mensagem('');
+  const reler = async () => { const d = await resposta(await fetch('/api/etiquetas/ler', {method: 'POST', body: formulario()})); ETQS = d.etiquetas; desenhar(d.resumo); };
+  try {
+    Object.assign(MANUAIS, novos);
+    await reler();
+    PULAR = ETQS.map(e => e.pagina).filter(p => !paginas.includes(String(p)));       // só as que acabaram de ser preenchidas
+    await gerar();
+    mostrarFalta();
+  } catch (e) {
+    progresso(null); mensagem(e.message, 'erro');
+    for (const p of paginas) delete MANUAIS[p];
+    try { await reler(); mostrarFalta(); } catch (_) {}
+  } finally { OCUPADO = false; PULAR = []; }
+}
+if (ELISSON) {
+  $('ePermitir').onclick = () => { $('ePermitir').hidden = true; $('eFaltaForm').hidden = false; document.querySelectorAll('#eFalta .eManual').forEach(x => { x.hidden = false; }); };
+  $('eLiberar').onclick = () => { if (!OCUPADO) liberarManual(); };
+}
+
 // ---------- tela ----------
 function coletaTexto(e){
   const dt = e.coleta_dt || '', hora = $('eHora').value;
@@ -235,15 +290,17 @@ function desenhar(resumo){
     MANTA_FORA = resumo.manta_fora || [];
     if (resumo.mantas) card(resumo.mantas, 'com etiqueta da manta');
     if (MANTA_FORA.length) card(MANTA_FORA.length, 'SKU de manta fora do padrão', true);
-    if (resumo.sem_sku) card(resumo.sem_sku, 'sem SKU (vão no fim)', true);
+    if (resumo.sem_sku) card(resumo.sem_sku, ELISSON ? 'sem SKU (não saem)' : 'sem SKU (vão no fim)', true);
   }
   const corpo = $('eCorpo'); corpo.replaceChildren();
   let grupo = null;
   for (const e of ETQS) {
     if (e.grupo !== grupo) { grupo = e.grupo; corpo.append(el('tr', {class: 'grupo-linha'}, el('td', {colSpan: 8}, el('b', {}, 'Grupo ' + grupo)))); }
     const skus = e.itens.length ? el('div', {}, ...e.itens.map(i => el('div', {}, el('b', {}, i.sku), i.variacao ? ' (' + i.variacao + ')' : ''))) : el('span', {class: 'erro'}, 'SKU não veio no PDF');
+    if (e.falta_sku && e.itens.length) skus.append(el('div', {class: 'erro pequeno'}, 'não sai: SKU fora da lista do Elisson'));
+    if (e.sku_manual) skus.append(el('div', {class: 'suave pequeno'}, 'SKU preenchido por ' + e.sku_manual));
     const qtds = el('div', {}, ...e.itens.map(i => el('div', {}, i.qtd > 1 ? el('b', {}, i.qtd) : String(i.qtd))));
-    const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && e.plataforma === 'ML' ? ' · ' + e.conta : '');
+    const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && (ELISSON || e.plataforma === 'ML') ? ' · ' + e.conta : '');
     const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null, e.erro_shopee ? el('div', {class: 'erro pequeno'}, 'Shopee: ' + e.erro_shopee) : null);
     corpo.append(el('tr', {}, el('td', {}, el('b', {}, e.seq)), el('td', {}, e.grupo), el('td', {}, skus), el('td', {}, qtds), el('td', {}, plat), el('td', {}, ped), el('td', {}, coletaTexto(e)), el('td', {}, e.pagina + 1)));
   }

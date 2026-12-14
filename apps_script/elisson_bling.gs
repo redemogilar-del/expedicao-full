@@ -10,8 +10,9 @@
 //
 // Instalação: colar no final do Codigo.gs, salvar, rodar elissonBlingVincular uma vez pelo editor (confere no registro)
 // e depois elissonBlingInstalar (roda sozinho a cada hora). Não precisa nova implantação: não é chamado pelo site.
-// NOVO (14/12/2026). Já colado no Codigo.gs. Em 14/12 o Bling respondeu 403 insufficient_scope: o aplicativo do Bling
-// precisa do escopo de leitura de Pedidos de Venda e a planilha precisa ser reconectada (menu Bling Custo > 2. Conectar ao Bling).
+// NOVO (14/12/2026). Já colado no Codigo.gs e agendado (a cada hora). O aplicativo "Planilha Custo" do Bling ganhou os
+// escopos Pedidos de Venda (ver/gerenciar/lançar contas) e Contas a Receber (ver/gerenciar/baixar) e a planilha foi reconectada.
+// 1ª rodada: 3 pedidos lidos, 23 etiquetas ligadas ao 1033456.
 
 var EB_CLIENTE_ = 'elisson primo do thiago';
 var EB_API_ = 'https://api.bling.com.br/Api/v3';

@@ -160,6 +160,17 @@ def preparar(etqs, manuais=None):
     return boas, de_fora, copias
 
 
+def quantidade(etq):
+    """Coluna Quantidade da planilha: soma das unidades da etiqueta (vazio quando não há item)."""
+    total = 0
+    for x in etq.get('itens') or []:
+        try:
+            total += int(x.get('qtd') or 0)
+        except (TypeError, ValueError):
+            pass
+    return total or ''
+
+
 def texto_skus(etq):
     """Coluna SKUs da planilha; quando foi digitado, diz por quem."""
     t = ', '.join('%s x%s' % (x['sku'], x['qtd']) for x in etq.get('itens') or [])

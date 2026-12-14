@@ -412,6 +412,7 @@ def _gerar_etiquetas_aba(aba_elisson):
                        autorizado_por=quem if reimp else '', motivo=motivo if reimp else '')
             if aba_elisson:
                 reg['reimpresso_por'] = resp_reimp if reimp else ''
+                reg['qtd'] = elisson.quantidade(e)
             regs.append(reg)
         if regs:
             registra(regs)

@@ -528,10 +528,12 @@ class TestEtiquetasElisson(unittest.TestCase):
             self.assertEqual(self._ger(pdf, manuais=json.dumps({'0': ruim})).status_code, 400)
         self.assertEqual(self._ger(pdf, manuais=json.dumps({'0': certo})).status_code, 200)
         self.assertEqual(self.elisson.linhas[0]['skus'], 'DROP_VP50_30m2 x2 [SKU manual: Maria]')
+        self.assertEqual(self.elisson.linhas[0]['qtd'], 2)
 
     def test_sku_manual_nao_troca_o_que_veio_certo(self):
         self._ger(manuais=json.dumps({'0': {'itens': [{'sku': 'DROP_VP50_5m2', 'qtd': 1}], 'quem': 'Maria'}}))
         self.assertEqual(self.elisson.linhas[0]['skus'], 'DROP_BP50_10m2 x1')
+        self.assertEqual(self.elisson.linhas[0]['qtd'], 1)
 
     def test_mesma_etiqueta_duas_vezes_no_pdf_sai_uma(self):
         pdf = pdf_com_declaracao(CASOS_ELISSON + CASOS_ELISSON[:1])

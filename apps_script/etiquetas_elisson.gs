@@ -19,7 +19,9 @@
 // NOVO (09/12/2026): ainda precisa ser colado no Codigo.gs e publicado (Nova versão).
 
 var EE_ABA_ = 'Etiquetas Elisson';
-var EE_CAB_ = ['Data e hora', 'Tipo', 'Conta', 'Plataforma', 'Pedido', 'Nº do envio', 'Nº UpSeller', 'SKUs', 'Arquivo', 'Reimpresso por', 'Autorizado por', 'Motivo'];
+var EE_CAB_ = ['Data e hora', 'Tipo', 'Conta', 'Plataforma', 'Pedido', 'Nº do envio', 'Nº UpSeller', 'SKUs', 'Arquivo', 'Reimpresso por', 'Autorizado por', 'Motivo',
+  'Pedido na Bling', 'Quantidade', 'Data de fechamento', 'Data de pagamento', 'Data de conferência', 'Nº pedido cancelado'];
+var EE_GRAVA_ = 14;   // o site grava de A até N (Quantidade); de O em diante (datas, cancelado) quem preenche é o fechamento/pagamento — nunca sobrescreve
 var EE_TIPOS_ = { GERADA: 'Gerada', REIMPRESSAO: 'Reimpressão autorizada' };
 
 function eeAba_() {
@@ -38,6 +40,11 @@ function eeAba_() {
 function eeTexto_(v, max) {
   const t = String(v === null || v === undefined ? '' : v).trim().slice(0, max || 200);
   return /^[=+\-@]/.test(t) ? "'" + t : t;       // nada vira fórmula
+}
+
+function eeQtd_(v) {
+  const n = parseInt(v, 10);
+  return n > 0 && n < 100000 ? n : '';
 }
 
 function eeChaves_(pedido, envio, upseller) {
@@ -82,7 +89,8 @@ function etiquetasElissonConsultar_(b) {
   return { ok: true, achados: achados };
 }
 
-// b.registros = [{tipo: GERADA|REIMPRESSAO, conta, plataforma, pedido, envio, upseller, skus, arquivo, autorizado_por, motivo}]
+// b.registros = [{tipo: GERADA|REIMPRESSAO, conta, plataforma, pedido, envio, upseller, skus, arquivo, autorizado_por, motivo, qtd}]
+// ATUALIZADO (14/12/2026): colunas M..R (Pedido na Bling, Quantidade, datas de fechamento/pagamento/conferência, pedido cancelado).
 function etiquetasElissonRegistrar_(b) {
   const regs = b.registros || [];
 
@@ -100,7 +108,8 @@ function etiquetasElissonRegistrar_(b) {
     const quem = eeTexto_(x.autorizado_por, 80), resp = eeTexto_(x.reimpresso_por, 80), motivo = eeTexto_(x.motivo, 300);
     if (x.tipo === 'REIMPRESSAO' && (quem.length < 2 || resp.length < 2 || motivo.length < 3)) throw Error('Reimpressão sem o nome de quem reimprimiu, de quem autorizou ou sem motivo.');
     linhas.push([hora, tipo, eeTexto_(x.conta, 20), eeTexto_(x.plataforma, 20), eeTexto_(x.pedido, 40), eeTexto_(x.envio, 40),
-      eeTexto_(x.upseller, 40), eeTexto_(x.skus, 300), eeTexto_(x.arquivo, 80), x.tipo === 'REIMPRESSAO' ? resp : '', x.tipo === 'REIMPRESSAO' ? quem : '', x.tipo === 'REIMPRESSAO' ? motivo : '']);
+      eeTexto_(x.upseller, 40), eeTexto_(x.skus, 300), eeTexto_(x.arquivo, 80), x.tipo === 'REIMPRESSAO' ? resp : '', x.tipo === 'REIMPRESSAO' ? quem : '', x.tipo === 'REIMPRESSAO' ? motivo : '',
+      '', eeQtd_(x.qtd)]);
   });
 
   if (!linhas.length) return { ok: true, gravados: 0 };
@@ -110,7 +119,9 @@ function etiquetasElissonRegistrar_(b) {
 
   try {
     const sh = eeAba_();
-    sh.getRange(sh.getLastRow() + 1, 1, linhas.length, EE_CAB_.length).setNumberFormat('@').setValues(linhas);   // tudo texto: nada perde zeros
+    const ini = sh.getLastRow() + 1;
+    sh.getRange(ini, 1, linhas.length, 13).setNumberFormat('@');   // A..M texto: nada perde zeros (N = Quantidade fica número)
+    sh.getRange(ini, 1, linhas.length, EE_GRAVA_).setValues(linhas);
     SpreadsheetApp.flush();
     return { ok: true, gravados: linhas.length };
   } finally {

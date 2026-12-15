@@ -208,10 +208,21 @@ def _sem_acento(s):
     return unicodedata.normalize('NFKD', s or '').encode('ascii', 'ignore').decode().upper()
 
 
+def _qtd_da_celula(palavras):
+    """Quantidade escrita na coluna QTD: '2', 'x2', '( *2 )', '2.0' ou '2 un'. 0 se não houver um número inteiro."""
+    texto = ' '.join(w[4] for w in sorted(palavras, key=lambda w: (round(w[1]), w[0])))
+    m = re.match(r'^[(\s]*[x*×]?\s*(\d{1,4})(?:[.,]0+)?(?![\d.,])', texto, re.I)
+    return int(m.group(1)) if m else 0
+
+
 def itens_declaracao(pg):
     """Produtos da tabela "Identificação dos bens" da Declaração de Conteúdo do UpSeller (página que vem logo depois
     da etiqueta padrão do ML e traz o SKU que a etiqueta não tem). Lê pela posição das palavras, porque o SKU
-    quebra de linha no meio ('DROP_BP5' + '0_10m2'). [] se a tabela não for reconhecida."""
+    quebra de linha no meio ('DROP_BP5' + '0_10m2'). [] se a tabela não for reconhecida.
+    A quantidade é procurada pelo MEIO da palavra, não pelo topo: em letra maior ou negrito ela começa acima da linha
+    do produto e se perdia (a etiqueta ficava parada como "o PDF não trouxe o SKU"). Aceita '2', 'x2', '*2', '( *2 )' e
+    '2.0'. Se falta ler algum produto, ou o "Total" impresso não é nem a soma
+    das unidades nem o nº de produtos, devolve [] e a etiqueta para: quantidade errada não sai."""
     palavras = pg.get_text('words') or []
     cab = {}
     for w in palavras:
@@ -222,8 +233,11 @@ def itens_declaracao(pg):
         return []
     topo = max(w[3] for w in cab.values())
     x_sku, x_desc, x_var, x_qtd = (cab[k][0] - 2 for k in ('SKU', 'DESCRICAO', 'VARIACAO', 'QTD'))
-    fim = min([w[1] for w in palavras if w[1] > topo and _sem_acento(w[4]) == 'TOTAL'] or [pg.rect.height])
+    meio = lambda w: (w[1] + w[3]) / 2
+    rodape = min((w for w in palavras if w[1] > topo and _sem_acento(w[4]).rstrip(':') == 'TOTAL' and w[0] >= x_var), key=lambda w: w[1], default=None)
+    fim = rodape[1] if rodape else pg.rect.height
     corpo = [w for w in palavras if topo - 1 < w[1] and w[3] <= fim + 1]
+    col_qtd = [w for w in palavras if w[0] >= x_qtd - 12 and w[2] >= x_qtd and topo < meio(w) < fim]
     linhas = sorted((w for w in corpo if w[2] <= x_sku and w[4].isdigit()), key=lambda w: w[1])
     itens = []
     for k, ln in enumerate(linhas):
@@ -233,11 +247,15 @@ def itens_declaracao(pg):
         sku = ''.join(w[4] for w in cel if x_sku <= w[0] < x_desc)
         desc = ' '.join(w[4] for w in cel if x_desc <= w[0] < x_var)
         var = ' '.join(w[4] for w in cel if x_var <= w[0] and w[2] < x_qtd)
-        qtd = [w[4] for w in cel if w[2] >= x_qtd and w[4].isdigit()]
+        qtd = _qtd_da_celula([w for w in col_qtd if y0 <= meio(w) < y1])
         if not sku or not qtd:
             continue
         itens.append({'sku_original': sku, 'sku': sku_legivel(sku) or '(sem SKU)', 'variacao': texto_legivel(var),
-                      'descricao': texto_legivel(desc), 'qtd': int(qtd[0])})
+                      'descricao': texto_legivel(desc), 'qtd': qtd})
+    if rodape:
+        total = _qtd_da_celula([w for w in palavras if w[0] > rodape[2] and abs(meio(w) - meio(rodape)) < 6])
+        if len(itens) != len(linhas) or (total and total not in (sum(i['qtd'] for i in itens), len(linhas))):
+            return []
     return itens
 
 

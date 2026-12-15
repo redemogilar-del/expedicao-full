@@ -411,7 +411,7 @@ class TestShopeePadrao(unittest.TestCase):
         self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
 
 
-def pdf_com_declaracao(casos):
+def pdf_com_declaracao(casos, fonte_qtd=7, escreve_qtd=str, total=None):
     """Etiqueta padrão (sem rodapé de SKU) seguida da Declaração de Conteúdo do UpSeller, como no PDF real de 10/12/2026.
     casos: (tipo, up, rastreio, itens) com tipo 'ML'/'SHOPEE'/'PERSONALIZADA'; itens = [(sku_linha1, sku_linha2, desc, var, qtd)]."""
     doc = fitz.open()
@@ -445,11 +445,12 @@ def pdf_com_declaracao(casos):
             d.insert_text((26, y + 9), s2, fontsize=7)
             d.insert_text((86, y), desc, fontsize=7)
             d.insert_text((212, y), var, fontsize=7)
-            d.insert_text((288 - 4 * len(str(q)), y), str(q), fontsize=7)
+            t = escreve_qtd(q)
+            d.insert_text((288 - fitz.get_text_length(t, fontname='hebo', fontsize=fonte_qtd), y), t, fontsize=fonte_qtd, fontname='hebo')
             y += 22
         d.insert_text((9, y + 4), '10-12-2026', fontsize=6)
         d.insert_text((238, y + 4), 'Total', fontsize=6)
-        d.insert_text((284, y + 4), str(sum(i[4] for i in itens)), fontsize=6)
+        d.insert_text((284, y + 4), str(sum(i[4] for i in itens) if total is None else total), fontsize=6)
     return doc.tobytes()
 
 
@@ -599,6 +600,23 @@ class TestDeclaracaoDeConteudo(unittest.TestCase):
         sh = next(e for e in self.etqs if e['pagina'] == 2)
         self.assertEqual([(i['sku'], i['qtd']) for i in sh['itens']], [('DROP_BP50_20m2', 2), ('ACR_05', 12)])
         self.assertEqual(sh['total_itens'], 14)
+
+    def test_quantidade_maior_que_1_em_letra_grande_ou_com_x(self):
+        """14/12/2026: só as 2 vendas com mais de uma unidade ficaram sem etiqueta (UP2REA044057 x3 e UP2REA044210 x2)."""
+        casos = [('ML', 'UP2REA044057', '48800000000', DROP(10, 3)), ('SHOPEE', 'UP2REA044210', 'BR260000000000A', DROP(5, 2))]
+        for fonte in (7, 9, 14, 18):
+            for escreve in (str, 'x{}'.format, '*{}'.format, '( *{} )'.format, '{}.0'.format):
+                boas, fora, _ = elisson.preparar(etiquetas.ler(pdf_com_declaracao(casos, fonte, escreve)))
+                self.assertEqual(([(elisson.texto_skus(e), e['falta_sku']) for e in boas], fora),
+                                 ([('DROP_BP50_10m2 x3', ''), ('DROP_BP50_5m2 x2', '')], []), (fonte, escreve(2)))
+
+    def test_quantidade_que_nao_bate_com_o_total_para(self):
+        casos = [('ML', 'UP2REA044057', '48800000000', DROP(10, 3) + DROP(5, 2))]
+        ler = lambda **k: etiquetas.ler(pdf_com_declaracao(casos, **k))[0]['itens']
+        self.assertEqual([i['qtd'] for i in ler()], [3, 2])
+        self.assertEqual([i['qtd'] for i in ler(total=2)], [3, 2])          # "Total" contando produtos, não unidades
+        self.assertEqual(ler(total=7), [])
+        self.assertEqual(ler(escreve_qtd=lambda q: '-' if q == 2 else str(q)), [])   # um produto sem quantidade
 
     def test_sku_da_propria_etiqueta_manda(self):
         e = next(e for e in self.etqs if e['pagina'] == 4)

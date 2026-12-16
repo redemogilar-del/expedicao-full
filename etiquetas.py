@@ -221,8 +221,11 @@ def _sku_da_celula(palavras):
 
 
 def _qtd_da_celula(palavras):
-    """Quantidade escrita na coluna QTD: '2', 'x2', '( *2 )', '2.0' ou '2 un'. 0 se não houver um número inteiro."""
+    """Quantidade escrita na coluna QTD: '2', 'x2', '( *2 )', '2.0' ou '2 un'. 0 se não houver um número inteiro.
+    No PDF real do UpSeller a quantidade maior que 1 vem como '（3）', com parênteses largos (U+FF08/U+FF09): o NFKC troca
+    esses sinais e números largos pelos comuns."""
     texto = ' '.join(w[4] for w in sorted(palavras, key=lambda w: (round(w[1]), w[0])))
+    texto = unicodedata.normalize('NFKC', texto)
     m = re.match(r'^[(\s]*[x*×]?\s*(\d{1,4})(?:[.,]0+)?(?![\d.,])', texto, re.I)
     return int(m.group(1)) if m else 0
 
@@ -249,7 +252,7 @@ def itens_declaracao(pg):
     rodape = min((w for w in palavras if w[1] > topo and _sem_acento(w[4]).rstrip(':') == 'TOTAL' and w[0] >= x_var), key=lambda w: w[1], default=None)
     fim = rodape[1] if rodape else pg.rect.height
     corpo = [w for w in palavras if topo - 1 < w[1] and w[3] <= fim + 1]
-    col_qtd = [w for w in palavras if w[0] >= x_qtd - 12 and w[2] >= x_qtd and topo < meio(w) < fim]
+    col_qtd = [w for w in palavras if w[0] > x_var and w[2] >= x_qtd and topo < meio(w) < fim]
     linhas = sorted((w for w in corpo if w[2] <= x_sku and w[4].isdigit()), key=lambda w: w[1])
     itens = []
     for k, ln in enumerate(linhas):

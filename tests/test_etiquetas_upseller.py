@@ -411,7 +411,7 @@ class TestShopeePadrao(unittest.TestCase):
         self.assertEqual(fitz.open(stream=r.data, filetype='pdf').page_count, 4)
 
 
-def pdf_com_declaracao(casos, fonte_qtd=7, escreve_qtd=str, total=None):
+def pdf_com_declaracao(casos, fonte_qtd=7, escreve_qtd=str, total=None, letra_qtd='hebo'):
     """Etiqueta padrão (sem rodapé de SKU) seguida da Declaração de Conteúdo do UpSeller, como no PDF real de 10/12/2026.
     casos: (tipo, up, rastreio, itens) com tipo 'ML'/'SHOPEE'/'PERSONALIZADA'; itens = [(sku_linha1, sku_linha2, desc, var, qtd)]."""
     doc = fitz.open()
@@ -446,7 +446,7 @@ def pdf_com_declaracao(casos, fonte_qtd=7, escreve_qtd=str, total=None):
             d.insert_text((86, y), desc, fontsize=7)
             d.insert_text((212, y), var, fontsize=7)
             t = escreve_qtd(q)
-            d.insert_text((288 - fitz.get_text_length(t, fontname='hebo', fontsize=fonte_qtd), y), t, fontsize=fonte_qtd, fontname='hebo')
+            d.insert_text((288 - fitz.get_text_length(t, fontname=letra_qtd, fontsize=fonte_qtd), y), t, fontsize=fonte_qtd, fontname=letra_qtd)
             y += 22
         d.insert_text((9, y + 4), '10-12-2026', fontsize=6)
         d.insert_text((238, y + 4), 'Total', fontsize=6)
@@ -631,6 +631,14 @@ class TestDeclaracaoDeConteudo(unittest.TestCase):
                 boas, fora, _ = elisson.preparar(etiquetas.ler(pdf_com_declaracao(casos, fonte, escreve)))
                 self.assertEqual(([(elisson.texto_skus(e), e['falta_sku']) for e in boas], fora),
                                  ([('DROP_BP50_10m2 x3', ''), ('DROP_BP50_5m2 x2', '')], []), (fonte, escreve(2)))
+
+    def test_quantidade_com_parenteses_largos_do_upseller(self):
+        """PDF real de 16/12/2026 (UP2REA044057): a quantidade 3 vem como '（3）', com parênteses U+FF08/U+FF09."""
+        for q in (2, 3, 12, 100):
+            pdf = pdf_com_declaracao([('ML', 'UP2REA044057', '48802907875', DROP(10, q))], 9, '\uff08{}\uff09'.format, letra_qtd='china-s')
+            self.assertIn('\uff08%d\uff09' % q, fitz.open(stream=pdf, filetype='pdf')[1].get_text())
+            boas, _, _ = elisson.preparar(etiquetas.ler(pdf))
+            self.assertEqual([(elisson.texto_skus(e), elisson.quantidade(e), e['falta_sku']) for e in boas], [('DROP_BP50_10m2 x%d' % q, q, '')])
 
     def test_sku_com_espacos_quebrado_em_duas_linhas(self):
         """16/12/2026: UP2REA044388, SKU 'DROP_BP50 80 m2', foi barrada porque a leitura perdia os espaços."""

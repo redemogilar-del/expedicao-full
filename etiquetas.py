@@ -208,6 +208,18 @@ def _sem_acento(s):
     return unicodedata.normalize('NFKD', s or '').encode('ascii', 'ignore').decode().upper()
 
 
+def _sku_da_celula(palavras):
+    """SKU da coluna: o que está na mesma linha fica com espaço, a quebra de linha (que corta no meio da palavra) não.
+    'DROP_BP5' + '0 80 m2' = 'DROP_BP50 80 m2' (antes virava 'DROP_BP5080m2' e a etiqueta de 80 m² era barrada)."""
+    linhas = []
+    for w in sorted(palavras, key=lambda w: (w[1], w[0])):
+        if linhas and abs(w[1] - linhas[-1][0][1]) < 3:
+            linhas[-1].append(w)
+        else:
+            linhas.append([w])
+    return ''.join(' '.join(w[4] for w in sorted(ln, key=lambda w: w[0])) for ln in linhas)
+
+
 def _qtd_da_celula(palavras):
     """Quantidade escrita na coluna QTD: '2', 'x2', '( *2 )', '2.0' ou '2 un'. 0 se não houver um número inteiro."""
     texto = ' '.join(w[4] for w in sorted(palavras, key=lambda w: (round(w[1]), w[0])))
@@ -244,7 +256,7 @@ def itens_declaracao(pg):
         y0 = ln[1] - 1
         y1 = linhas[k + 1][1] - 1 if k + 1 < len(linhas) else fim
         cel = sorted((w for w in corpo if y0 <= w[1] < y1), key=lambda w: (round(w[1]), w[0]))
-        sku = ''.join(w[4] for w in cel if x_sku <= w[0] < x_desc)
+        sku = _sku_da_celula([w for w in cel if x_sku <= w[0] < x_desc])
         desc = ' '.join(w[4] for w in cel if x_desc <= w[0] < x_var)
         var = ' '.join(w[4] for w in cel if x_var <= w[0] and w[2] < x_qtd)
         qtd = _qtd_da_celula([w for w in col_qtd if y0 <= meio(w) < y1])
@@ -330,6 +342,7 @@ def juntar_declaracoes(paginas):
             alvo = paginas[k - 1]
         if alvo is None:
             continue
+        alvo['tem_declaracao'] = True
         alvo['sinais'] = elisson.juntar_sinais(alvo.get('sinais') or {}, d.get('sinais') or {})
         if alvo.get('itens') or not d['itens']:
             continue

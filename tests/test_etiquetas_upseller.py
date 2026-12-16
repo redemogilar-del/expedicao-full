@@ -571,7 +571,7 @@ class TestRegrasElisson(unittest.TestCase):
         self.assertEqual(loja('UP2REA043505', 'SHOPEE'), 'Elisson Shopee')
 
     def test_sku(self):
-        for s, certo in (('DROP_BP50_10m2', 'DROP_BP50_10m2'), ('DROP_BP50 80 m2', 'DROP_BP50_80m2'), ('DROP_VP50-1,5_150m2', 'DROP_VP50_150m2'),
+        for s, certo in (('DROP_BP50_10m2', 'DROP_BP50_10m2'), ('DROP_BP50 80 m2', 'DROP_BP50_80m2'), ('DROP_BP5080 m2', 'DROP_BP50_80m2'), ('DROP_VP50-1,5_150m2', 'DROP_VP50_150m2'),
                          ('BP50_10m2', ''), ('DROP_BP60_10m2', ''), ('', '')):
             self.assertEqual(elisson.sku_certo(s), certo)
         self.assertEqual(elisson.sku_certo(etiquetas.sku_legivel('DR0P_VP5O-1,5_15Om2')), 'DROP_VP50_150m2')
@@ -609,6 +609,20 @@ class TestDeclaracaoDeConteudo(unittest.TestCase):
                 boas, fora, _ = elisson.preparar(etiquetas.ler(pdf_com_declaracao(casos, fonte, escreve)))
                 self.assertEqual(([(elisson.texto_skus(e), e['falta_sku']) for e in boas], fora),
                                  ([('DROP_BP50_10m2 x3', ''), ('DROP_BP50_5m2 x2', '')], []), (fonte, escreve(2)))
+
+    def test_sku_com_espacos_quebrado_em_duas_linhas(self):
+        """16/12/2026: UP2REA044388, SKU 'DROP_BP50 80 m2', foi barrada porque a leitura perdia os espaços."""
+        for s1, s2 in (('DROP_BP5', '0 80 m2'), ('DROP_BP50', '80 m2'), ('DROP_BP50 80', 'm2')):
+            boas, _, _ = elisson.preparar(etiquetas.ler(pdf_com_declaracao([('ML', 'UP2REA044388', '48850001798', [(s1, s2, 'Bidim 80m2', 'Branco', 1)])])))
+            self.assertEqual([(elisson.texto_skus(e), e['falta_sku']) for e in boas], [('DROP_BP50_80m2 x1', '')], (s1, s2))
+
+    def test_pdf_sem_declaracao_diz_o_que_fazer(self):
+        doc = fitz.open(stream=pdf_com_declaracao(CASOS_ELISSON), filetype='pdf')
+        doc.select([0, 2])
+        boas, _, _ = elisson.preparar(etiquetas.ler(doc.tobytes()))
+        self.assertTrue(len(boas) == 2 and all('sem a Declaração de Conteúdo' in e['falta_sku'] for e in boas))
+        boas, _, _ = elisson.preparar(etiquetas.ler(pdf_com_declaracao([('ML', 'UP2REA043600', '48725590000', [])])))
+        self.assertIn('não deu para ler', boas[0]['falta_sku'])
 
     def test_quantidade_que_nao_bate_com_o_total_para(self):
         casos = [('ML', 'UP2REA044057', '48800000000', DROP(10, 3) + DROP(5, 2))]

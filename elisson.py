@@ -26,7 +26,7 @@ _RE_VENDEDOR = re.compile(r'^\s*(.{3,80}?)\s*#(\d{6,12})\s*$', re.M)
 _RE_CHAVE_NF = re.compile(r'\b\d{44}\b')
 _RE_RASTREIO = re.compile(r'\bBR\d{12}[0-9A-Z]\b')
 _RE_REMETENTE = re.compile(r'REMETENTE\s*\n\s*NOME:\s*([^\n]+)', re.I)
-_RE_SKU = re.compile(r'^DROP[_ ]*(BP|VP)50(?:-1,5)?[_ ]+0*(\d{1,3})\s*M2$', re.I)
+_RE_SKU = re.compile(r'^DROP[_ ]*(BP|VP)50(?:-1,5)?[_ ]*0*(\d{1,3})\s*M2$', re.I)
 
 
 def _letras(t):
@@ -103,7 +103,9 @@ def falta_sku(etq):
     """'' se a etiqueta pode sair; senão o que está errado com o SKU."""
     itens = etq.get('itens') or []
     if not itens:
-        return 'o PDF não trouxe o SKU'
+        if not etq.get('tem_declaracao'):
+            return 'este PDF veio sem a Declaração de Conteúdo, que é onde está o SKU. No UpSeller, imprima de novo a etiqueta com a declaração'
+        return 'a Declaração de Conteúdo veio, mas não deu para ler o SKU ou a quantidade'
     fora = [i['sku'] for i in itens if not sku_certo(i.get('sku'))]
     return 'SKU que não é das mantas do Elisson: ' + ', '.join(fora[:4]) if fora else ''
 

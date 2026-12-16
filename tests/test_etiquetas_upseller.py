@@ -522,6 +522,18 @@ class TestEtiquetasElisson(unittest.TestCase):
         self.assertEqual(self._ger(pdf, pular='[2, 4]').status_code, 200)            # a certa sai
         self.assertEqual(len(self.elisson.linhas), 1)
 
+    def test_todo_sku_com_drop_sai_e_vai_para_a_planilha(self):
+        casos = [('ML', 'UP2REA0440%02d' % k, '488000000%02d' % k, [(a, b, 'Manta', 'Branco', q)])
+                 for k, (a, b, q) in enumerate([('DROP-BP5', '0-10m2', 1), ('DROP_VP5', '0_30', 2), ('DROP_TE', 'LA_5m', 3), ('BP50_', '10m2', 1)])]
+        pdf = pdf_com_declaracao(casos)
+        r = self._ger(pdf)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('sem a palavra DROP', r.get_json()['error'])
+        r = self._ger(pdf, pular='[6]')                                             # só a que não tem DROP fica de fora
+        self.assertEqual((r.status_code, fitz.open(stream=r.data, filetype='pdf').page_count), (200, 3))
+        self.assertEqual(sorted((x['skus'], x['qtd']) for x in self.elisson.linhas),
+                         [('DROP_BP50_10m2 x1', 1), ('DROP_TELA_5m x3', 3), ('DROP_VP50_30m2 x2', 2)])
+
     def test_sku_manual_so_da_lista_e_com_nome(self):
         pdf = pdf_com_declaracao([('ML', 'UP2REA043600', '48725590000', [])])
         certo = {'itens': [{'sku': 'DROP_VP50_30m2', 'qtd': 2}], 'quem': 'Maria'}
@@ -561,6 +573,14 @@ class TestRegrasElisson(unittest.TestCase):
                   nf.replace('58783900000132', '44980935000157')):
             self.assertNotEqual(elisson.por_que_nao_e_dele(elisson.sinais(t)), '', t)
 
+    def test_loja_voa_prova_que_e_dele(self):
+        dele = lambda t: elisson.por_que_nao_e_dele(elisson.sinais(t)) == ''
+        for t in ('VOA Commerce #2205189699', 'VOA Telhados #2999999999', 'REMETENTE\nNOME: VOA Commerce Nova\n', 'REMETENTE\nNOME: E-VOA Casa\n', 'REMETENTE\nNOME: EVOA Outra\n'):
+            self.assertTrue(dele(t), t)
+        for t in ('DESTINATÁRIO\nNOME: Voa Alto Ltda\n', 'Rua Voa Passarinho 10', 'REMETENTE\nNOME: Provoa Tintas\n', 'REMETENTE\nNOME: Loja Qualquer\n',
+                  'UP51AX070059\nREMETENTE\nNOME: VOA Commerce ML\n', 'VOA Commerce #2205189699\nMOGICOR #1259113738'):
+            self.assertFalse(dele(t), t)
+
     def test_loja(self):
         def loja(t, plat='ML'):
             return elisson.loja({'sinais': elisson.sinais(t), 'plataforma': plat})
@@ -572,7 +592,9 @@ class TestRegrasElisson(unittest.TestCase):
 
     def test_sku(self):
         for s, certo in (('DROP_BP50_10m2', 'DROP_BP50_10m2'), ('DROP_BP50 80 m2', 'DROP_BP50_80m2'), ('DROP_BP5080 m2', 'DROP_BP50_80m2'), ('DROP_VP50-1,5_150m2', 'DROP_VP50_150m2'),
-                         ('BP50_10m2', ''), ('DROP_BP60_10m2', ''), ('', '')):
+                         ('DROP-BP50-10m2', 'DROP_BP50_10m2'), ('DROP_BP50_10', 'DROP_BP50_10m2'), ('drop bp50 100', 'DROP_BP50_100m2'),
+                         ('DROP_BP50_37', 'DROP_BP50_37'), ('DROP_BP60_10m2', 'DROP_BP60_10m2'), ('KIT DROP TELA', 'KIT DROP TELA'),
+                         ('BP50_10m2', ''), ('VP50 80 m2', ''), ('', '')):
             self.assertEqual(elisson.sku_certo(s), certo)
         self.assertEqual(elisson.sku_certo(etiquetas.sku_legivel('DR0P_VP5O-1,5_15Om2')), 'DROP_VP50_150m2')
         self.assertEqual(len(elisson.SKUS), 25)

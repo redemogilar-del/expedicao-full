@@ -297,7 +297,7 @@ function desenhar(resumo){
   for (const e of ETQS) {
     if (e.grupo !== grupo) { grupo = e.grupo; corpo.append(el('tr', {class: 'grupo-linha'}, el('td', {colSpan: 8}, el('b', {}, 'Grupo ' + grupo)))); }
     const skus = e.itens.length ? el('div', {}, ...e.itens.map(i => el('div', {}, el('b', {}, i.sku), i.variacao ? ' (' + i.variacao + ')' : ''))) : el('span', {class: 'erro'}, 'SKU não veio no PDF');
-    if (e.falta_sku && e.itens.length) skus.append(el('div', {class: 'erro pequeno'}, 'não sai: SKU fora da lista do Elisson'));
+    if (e.falta_sku && e.itens.length) skus.append(el('div', {class: 'erro pequeno'}, 'não sai: SKU sem a palavra DROP'));
     if (e.sku_manual) skus.append(el('div', {class: 'suave pequeno'}, 'SKU preenchido por ' + e.sku_manual));
     const qtds = el('div', {}, ...e.itens.map(i => el('div', {}, i.qtd > 1 ? el('b', {}, i.qtd) : String(i.qtd))));
     const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && (ELISSON || e.plataforma === 'ML') ? ' · ' + e.conta : '');

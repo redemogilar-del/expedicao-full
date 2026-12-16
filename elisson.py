@@ -4,7 +4,8 @@ Padrão conferido em 478 vendas (08/09 a 08/12/2026) e no PDF real de 10/12/2026
 - nº do UpSeller da conta dele sempre começa com UP2REA (a nossa conta é UP51AX);
 - Mercado Livre: remetente "VOA Commerce #2205189699"; Shopee: nota fiscal do CNPJ 58.783.900/0001-32;
 - a Declaração de Conteúdo traz o nome da loja como está no UpSeller (VOA Commerce ML, EVOA Shopmix, VOA Commerce Shop);
-- o que a Mogilar embala e cobra dele são só as mantas DROP_BP50_<m²>m2 e DROP_VP50_<m²>m2.
+- o que a Mogilar embala e cobra dele são as mantas DROP_BP50_<m²>m2 e DROP_VP50_<m²>m2;
+- regra do dono (16/12/2026): todo SKU dele tem DROP. Tem DROP, a etiqueta sai e vai para a planilha; sem DROP, para.
 Só lê texto: nada aqui fala com o Mercado Livre, a Shopee ou a planilha."""
 import re
 import unicodedata
@@ -26,7 +27,8 @@ _RE_VENDEDOR = re.compile(r'^\s*(.{3,80}?)\s*#(\d{6,12})\s*$', re.M)
 _RE_CHAVE_NF = re.compile(r'\b\d{44}\b')
 _RE_RASTREIO = re.compile(r'\bBR\d{12}[0-9A-Z]\b')
 _RE_REMETENTE = re.compile(r'REMETENTE\s*\n\s*NOME:\s*([^\n]+)', re.I)
-_RE_SKU = re.compile(r'^DROP[_ ]*(BP|VP)50(?:-1,5)?[_ ]*0*(\d{1,3})\s*M2$', re.I)
+_RE_VOA = re.compile(r'^\s*(?:E[\s-]?)?VOA\b', re.I)      # VOA Commerce, EVOA Shopmix, E-VOA… (loja nova dele também)
+_RE_SKU = re.compile(r'^DROP[_ -]*(BP|VP)[_ -]*50(?:-1,5)?[_ -]*0*(\d{1,3})\s*(M2)?$', re.I)
 
 
 def _letras(t):
@@ -53,6 +55,12 @@ def juntar_sinais(a, b):
     return saida
 
 
+def loja_voa(s):
+    """True se quem ENVIA é uma loja VOA/EVOA (remetente da declaração ou vendedor do ML). Não olha o resto da etiqueta:
+    um comprador ou endereço com "Voa" não prova nada."""
+    return any(_RE_VOA.match(n or '') for n in [s.get('remetente')] + [n for n, _ in s.get('vendedores') or []])
+
+
 def por_que_nao_e_dele(s):
     """'' quando é certo que a etiqueta é do Elisson; senão o motivo, em palavras simples. Um sinal de outra conta
     derruba a etiqueta mesmo que haja outro a favor: na dúvida, não entra."""
@@ -66,7 +74,7 @@ def por_que_nao_e_dele(s):
     if set(s.get('cnpj') or []) & NOSSOS_CNPJ:
         return 'a nota fiscal é da nossa empresa'
     if (PREFIXO_UPSELLER in (s.get('up') or []) or any(i in VENDEDORES for _, i in s.get('vendedores') or [])
-            or CNPJ in (s.get('cnpj') or []) or s.get('lojas')):
+            or CNPJ in (s.get('cnpj') or []) or s.get('lojas') or loja_voa(s)):
         return ''
     return 'não traz nada que prove que é do Elisson (nº %s, loja VOA/EVOA ou a nota fiscal dele)' % PREFIXO_UPSELLER
 
@@ -94,9 +102,15 @@ def loja(etq):
 
 
 def sku_certo(sku):
-    """'DROP_BP50 80 m2' -> 'DROP_BP50_80m2'; '' se não é manta que a Mogilar envia para ele. Recebe o SKU já legível."""
-    m = _RE_SKU.match(str(sku or '').strip())
-    return 'DROP_%s50_%dm2' % (m.group(1).upper(), int(m.group(2))) if m and int(m.group(2)) else ''
+    """'DROP_BP50 80 m2', 'DROP-BP50-80m2' ou 'DROP_BP50_80' -> 'DROP_BP50_80m2'. Outro SKU com DROP fica como veio;
+    '' sem a palavra DROP (a etiqueta não sai). Recebe o SKU já legível."""
+    sku = ' '.join(str(sku or '').split())
+    m = _RE_SKU.match(sku)
+    if m and int(m.group(2)):
+        certo = 'DROP_%s50_%dm2' % (m.group(1).upper(), int(m.group(2)))
+        if m.group(3) or certo in SKUS:              # sem o "m2", só vale medida que existe no cadastro
+            return certo
+    return sku if 'DROP' in sku.upper() else ''
 
 
 def falta_sku(etq):
@@ -107,7 +121,7 @@ def falta_sku(etq):
             return 'este PDF veio sem a Declaração de Conteúdo, que é onde está o SKU. No UpSeller, imprima de novo a etiqueta com a declaração'
         return 'a Declaração de Conteúdo veio, mas não deu para ler o SKU ou a quantidade'
     fora = [i['sku'] for i in itens if not sku_certo(i.get('sku'))]
-    return 'SKU que não é das mantas do Elisson: ' + ', '.join(fora[:4]) if fora else ''
+    return 'SKU sem a palavra DROP: ' + ', '.join(fora[:4]) if fora else ''
 
 
 def sku_manual(valor):

@@ -143,6 +143,19 @@ class TestRegra(unittest.TestCase):
         with self.assertRaises(shopee.Bloqueio):
             shopee.separar('MLB123')
 
+    def test_token_tenta_de_novo_quando_o_google_falha(self):
+        chamadas = []
+
+        def post(url, json=None, **kw):
+            chamadas.append(1)
+            if len(chamadas) < 3:
+                return Resp({'ok': False, 'erro': 'ocupado'})
+            return Resp({'ok': True, 'access_token': 'AT', 'shop_id': '999', 'expira_em_s': 14000})
+        with mock.patch.dict(os.environ, ENV), mock.patch.object(shopee._SESS, 'post', post), mock.patch.object(shopee.time, 'sleep'):
+            shopee._TOKEN.update(valor=None, ate=0.0)
+            self.assertEqual(shopee.token(), ('AT', '999'))
+        self.assertEqual(len(chamadas), 3)
+
     def test_sem_configuracao_nao_chama_nada(self):
         with mock.patch.dict(os.environ, {k: '' for k in ENV}):
             self.assertFalse(shopee.configurado())

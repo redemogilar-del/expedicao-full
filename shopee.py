@@ -49,6 +49,7 @@ _ORDER_SN = re.compile(r'^\d{6}[0-9A-Z]{8}$')      # ex.: 261104CDT9QASE (data +
 _CHAVE = re.compile(r'^(\d{5,15})_(\d{1,15})$')
 _SESS = requests.Session()
 _LOCK = threading.Lock()
+_LOCK_BUSCA = threading.Lock()
 _TOKEN = {'valor': None, 'shop_id': None, 'ate': 0.0}
 _TAXAS = {'dados': None, 'em': 0.0}
 _RECENTES = {}
@@ -95,15 +96,28 @@ def token():
     with _LOCK:
         if _TOKEN['valor'] and time.time() < _TOKEN['ate']:
             return _TOKEN['valor'], _TOKEN['shop_id']
-    try:
-        r = _SESS.post(os.environ['EXP_SHOPEE_TOKEN_URL'].strip(), json={'chave': os.environ['EXP_SHOPEE_TOKEN_KEY'].strip(), 'acao': 'token'},
-                       timeout=(5, 30), allow_redirects=True)
-        r.raise_for_status()
-        d = r.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise ShopeeIndisponivel('Não consegui pegar o acesso da Shopee agora (%s).' % str(exc)[:80])
-    if not isinstance(d, dict) or d.get('ok') is not True or not d.get('access_token') or not str(d.get('shop_id') or '').isdigit():
-        raise ShopeeIndisponivel('O acesso da Shopee não veio: %s' % str((d or {}).get('erro') if isinstance(d, dict) else d)[:160])
+    with _LOCK_BUSCA:                                     # uma busca de acesso por vez: o Apps Script recusa pedidos ao mesmo tempo
+        with _LOCK:
+            if _TOKEN['valor'] and time.time() < _TOKEN['ate']:
+                return _TOKEN['valor'], _TOKEN['shop_id']
+        d, falha = None, None
+        for n in range(3):                                # o Google às vezes responde 500/página de erro e na 2ª tentativa funciona
+            try:
+                r = _SESS.post(os.environ['EXP_SHOPEE_TOKEN_URL'].strip(), json={'chave': os.environ['EXP_SHOPEE_TOKEN_KEY'].strip(), 'acao': 'token'},
+                               timeout=(5, 30), allow_redirects=True)
+                r.raise_for_status()
+                d = r.json()
+            except (requests.RequestException, ValueError) as exc:
+                d, falha = None, 'Não consegui pegar o acesso da Shopee agora (%s).' % str(exc)[:80]
+            else:
+                if isinstance(d, dict) and d.get('ok') is True and d.get('access_token') and str(d.get('shop_id') or '').isdigit():
+                    break
+                falha = 'O acesso da Shopee não veio: %s' % str((d or {}).get('erro') if isinstance(d, dict) else d)[:160]
+                d = None
+            if n < 2:
+                time.sleep(1.5 * (n + 1))
+        if d is None:
+            raise ShopeeIndisponivel(falha)
     validade = max(60.0, float(d.get('expira_em_s') or 3600) - 300)
     with _LOCK:
         _TOKEN.update(valor=str(d['access_token']), shop_id=str(d['shop_id']), ate=time.time() + validade)

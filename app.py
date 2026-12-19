@@ -26,6 +26,7 @@ import divididas
 import elisson
 import fontes
 import precos
+import reputacao
 import shopee
 import skus
 import anuncios
@@ -49,7 +50,7 @@ app.config.update(
 USUARIO = os.environ.get('EXP_LOGIN_USER', '')
 SENHA_HASH = os.environ.get('EXP_LOGIN_PASSWORD_HASH', '')
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True)]
+ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True), ('reputacao', 'Reputação', True)]
 
 
 def _configurado():
@@ -151,6 +152,21 @@ def etiquetas_pagina():
 @app.get('/etiquetas-elisson')
 def etiquetas_elisson_pagina():
     return render_template('etiquetas.html', abas=ABAS, ativa='etiquetas-elisson', max_paginas=etiquetas.MAX_PAGINAS, elisson=True, skus_elisson=elisson.SKUS)
+
+
+@app.get('/reputacao')
+def reputacao_pagina():
+    return render_template('reputacao.html', abas=ABAS, ativa='reputacao')
+
+
+@app.post('/api/reputacao/ler')
+def api_reputacao_ler():
+    """SOMENTE LEITURA: reputação das contas ML19 e ML44 e da loja da Shopee."""
+    try:
+        c = request.get_json(silent=True) or {}
+        return jsonify(ok=True, **reputacao.ler(forcar=c.get('forcar') is True))
+    except Exception as exc:
+        return _erro_leitura(exc)
 
 
 @app.get('/vendas')

@@ -217,3 +217,13 @@ td input[type=text]{min-width:190px;padding:4px 8px}
 .progresso #eBarra{height:100%;background:var(--destaque,#ffc933);opacity:.35;transition:width .3s}
 #eTabela tr.grupo-linha td{background:var(--cinza-fundo,#eef1f5);padding-top:6px;padding-bottom:6px}
 #eTabela td{vertical-align:top}
+/* Aba Reputação */
+.rp-resumo{margin:12px 0 16px}.rp-tudo-ok{color:var(--verde);font-weight:600;margin:0}.rp-alerta{color:var(--verm);font-weight:600;margin:0 0 6px}
+.rp-lojas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px}
+.rp-loja h2{margin:0 0 6px;font-size:18px}.rp-situacao{margin:0 0 10px}
+.rp-loja.rp-problema{border-color:var(--verm)}.rp-loja.rp-atencao{border-color:var(--amarelo-esc)}
+.rp-etiqueta{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.rp-etiqueta.rp-ok{background:var(--verde-fundo);color:var(--verde)}.rp-etiqueta.rp-atencao{background:var(--ambar-fundo)}
+.rp-etiqueta.rp-problema{background:var(--verm-fundo);color:var(--verm)}.rp-etiqueta.rp-sem_dados{background:var(--cinza-fundo);color:var(--suave)}
+.rp-tabela{width:100%;border-collapse:collapse}.rp-tabela td{padding:6px 4px;border-top:1px solid var(--linha)}
+.rp-tabela tr.rp-problema td{background:var(--verm-fundo)}.rp-tabela tr.rp-atencao td{background:var(--ambar-fundo)}.rp-valor{font-weight:600;white-space:nowrap}

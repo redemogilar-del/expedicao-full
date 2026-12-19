@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block titulo %}Reputação — Expedição Mogilar{% endblock %}
+{% block corpo %}
+<h1>Reputação</h1>
+<p class="suave">Como estão as lojas no Mercado Livre e na Shopee. Olhe todo dia: o que precisa de atenção aparece primeiro. Esta tela só lê, não muda nada nas lojas.</p>
+<div class="barra">
+  <button type="button" id="rAtualizar">Atualizar agora</button>
+  <span id="rQuando" class="suave pequeno" role="status"></span>
+</div>
+<p id="rMsg" class="aviso" hidden role="alert"></p>
+<section id="rResumo" class="cartao rp-resumo" hidden aria-live="polite"></section>
+<div id="rLojas" class="rp-lojas"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='reputacao.js') }}"></script>{% endblock %}

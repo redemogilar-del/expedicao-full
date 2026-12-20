@@ -1,0 +1,43 @@
+# Mantém o ML Hub (Render grátis) acordado dia e noite para a baixa de pedidos no Bling não parar.
+# Pedido do dono em 20/12/2026: "a baixa rodando 24 h", sem plano pago. Este repositório é público, então os minutos
+# do GitHub Actions são grátis. Cada execução fica ~5h40 chamando /baixa/ping a cada 10 min (endpoint leve, sem dados,
+# não chama o Bling) e no fim dispara a próxima execução; o agendamento de hora em hora é só reserva se a corrente parar.
+# Para desligar: Actions > "Manter ML Hub acordado" > Disable workflow (ou apagar este arquivo).
+name: Manter ML Hub acordado
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: manter-mlhub-acordado
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Chamar o ML Hub a cada 10 minutos
+        run: |
+          URL="https://ml-hub-anuncios-teste.onrender.com/baixa/ping"
+          FIM=$(( $(date +%s) + 340*60 ))
+          while [ "$(date +%s)" -lt "$FIM" ]; do
+            for t in 1 2 3; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 "$URL" || true)
+              echo "$(date -u '+%H:%M:%S') HTTP $code"
+              [ "$code" = "200" ] && break
+              sleep 30
+            done
+            sleep 600
+          done
+      - name: Disparar a próxima execução
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run manter-mlhub-acordado.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

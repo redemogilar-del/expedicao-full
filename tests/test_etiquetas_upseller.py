@@ -116,11 +116,11 @@ class TestLeitura(unittest.TestCase):
         self.assertIn('Nº 1/5', texto)
         self.assertIn('Envio: 48648402001', texto)          # a etiqueta original continua lá (vetor, não imagem)
 
-    def test_pequena_40x40_2_por_venda_mesma_ordem(self):
+    def test_pequena_60x40_2_por_venda_mesma_ordem(self):
         doc = fitz.open(stream=etiquetas.gerar_pequena(self.etqs, '03/12/2026 22:55'), filetype='pdf')
         partes = sum(max(1, -(-len(e['itens']) // etiquetas.PEQ_ITENS)) for e in self.etqs)
         self.assertEqual(doc.page_count, 2 * partes)
-        self.assertAlmostEqual(doc[0].rect.width, 40 * MM, places=0)
+        self.assertAlmostEqual(doc[0].rect.width, 60 * MM, places=0)
         self.assertAlmostEqual(doc[0].rect.height, 40 * MM, places=0)
         t0, t1, t2 = doc[0].get_text(), doc[1].get_text(), doc[2].get_text()
         self.assertIn('Nº 1/5', t0)
@@ -250,7 +250,7 @@ class TestRotas(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.mimetype, 'application/pdf')
         self.assertIn('pequena_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
-        self.assertAlmostEqual(fitz.open(stream=r.data, filetype='pdf')[0].rect.width, 40 * MM, places=0)
+        self.assertAlmostEqual(fitz.open(stream=r.data, filetype='pdf')[0].rect.width, 60 * MM, places=0)
         r = self.c.post('/api/etiquetas/gerar', data=dict(dados, arquivo=(io.BytesIO(self.pdf), 'etq.pdf')))
         self.assertIn('grande_03-12-2026_22-55.pdf', r.headers['Content-Disposition'])
         r = self.c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf'), 'impresso': 'x/../y', 'autorizado_por': 'Teste', 'motivo': 'gerar de novo'})

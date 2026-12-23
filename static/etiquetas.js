@@ -162,7 +162,7 @@ async function gerar(){
     await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   }
   $('eBaixar').disabled = false;
-  progresso('Montando o PDF das etiquetas pequenas (40x40, 2 por venda)…', 90);
+  progresso('Montando o PDF das etiquetas pequenas (60x40, 2 por venda)…', 90);
   await baixarPdf('/api/etiquetas/pequena', 'conf', 'pequena.pdf', impresso);
   $('eBaixarConf').disabled = false;
   progresso(null);
@@ -176,7 +176,7 @@ async function gerar(){
     mensagem(mantaFora + 'Pronto: ' + qtd + ' etiqueta(s) reimpressa(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '".' + manta + ' Se algum download não abriu, use os botões abaixo.', mantaFora ? '' : 'ok');
     return;
   }
-  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 40x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '.' + manta + ' Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
+  const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 60x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '.' + manta + ' Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
   const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
   const avisoElisson = (paradas ? 'Atenção: ' + paradas + ' etiqueta(s) NÃO saíram porque falta o SKU certo (veja o quadro abaixo). ' : '') + (COPIAS.length ? COPIAS.length + ' página(s) eram cópia de outra etiqueta deste mesmo PDF e saíram uma vez só. ' : '');
   const atencao = avisoElisson + barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');

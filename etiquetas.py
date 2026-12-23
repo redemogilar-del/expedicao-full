@@ -531,7 +531,7 @@ def _qtd(pg, rect, qtd, destaque):
         pg.draw_rect(rect, color=(0, 0, 0), width=2 if rect.height >= 30 else 1)
         cor = (0, 0, 0)
     num = str(qtd)
-    if rect.height < 24:         # caixa miúda (etiqueta 40x40 com vários produtos): só o número
+    if rect.height < 24:         # caixa miúda (etiqueta pequena com vários produtos): só o número
         _texto_caixa(pg, fitz.Rect(rect.x0 + 1, rect.y0 + 1, rect.x1 - 1, rect.y1 - 1), num, NEGRITO, rect.height * 0.85, 4, cor, centro=True, max_linhas=1)
         return
     rot = 'unidade' if qtd == 1 else 'unidades'
@@ -803,15 +803,15 @@ def gerar(dados, etqs, em_pe=True, impresso=''):
 
 
 VIAS_CONFERENCIA = ('DENTRO', 'FORA')    # via 1 vai dentro da embalagem, via 2 fora
-PEQ = 40 * MM                            # etiqueta pequena 40x40 mm
+PEQ_L, PEQ_A = 60 * MM, 40 * MM          # etiqueta pequena 60x40 mm, deitada (era 40x40 até 23/12/2026)
 PEQ_ITENS = 3                            # produtos por etiqueta pequena (mais que isso continua numa 2ª, "parte 2/2")
 
 
 def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
-    """Etiqueta 40x40 de conferência de devolução: só SKU e quantidade, o maior possível; em letra miúda o nº da
-    sequência, a conta, dentro/fora, o pedido e a data/hora da impressão."""
+    """Etiqueta 60x40 (deitada) de conferência de devolução: só SKU e quantidade, o maior possível; em letra miúda o nº
+    da sequência, a conta, dentro/fora, o pedido e a data/hora da impressão."""
     m = 1.5 * MM
-    x0, y0, x1, y1 = m, m, PEQ - m, PEQ - m
+    x0, y0, x1, y1 = m, m, PEQ_L - m, PEQ_A - m
     larg = x1 - x0
     # cabeçalho: Nº x/N (+ parte)   ML19   DENTRO
     seq = 'Nº %d/%d' % (e.get('seq', 0), total) + (' (%d/%d)' % (parte, partes) if partes > 1 else '')
@@ -834,12 +834,11 @@ def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
     if not itens:
         _texto_caixa(pg, corpo, 'SKU NÃO VEIO NA ETIQUETA DO UPSELLER', NEGRITO, 16, 5, centro=True, max_linhas=4)
         return
-    if len(itens) == 1:
+    if len(itens) == 1:          # SKU à esquerda, o maior possível; quantidade numa caixa à direita
         it = itens[0]
-        alt_q = corpo.height * 0.36
-        area_sku = fitz.Rect(corpo.x0, corpo.y0, corpo.x1, corpo.y1 - alt_q - 2)
-        _texto_caixa(pg, area_sku, it['sku'], NEGRITO, 40, 5, centro=True, max_linhas=3, sku=True)
-        q = fitz.Rect(corpo.x0 + larg / 2 - alt_q * 0.8, corpo.y1 - alt_q, corpo.x0 + larg / 2 + alt_q * 0.8, corpo.y1)
+        lq = min(corpo.height, larg * 0.3)
+        q = fitz.Rect(corpo.x1 - lq, corpo.y0 + (corpo.height - lq) / 2, corpo.x1, corpo.y0 + (corpo.height + lq) / 2)
+        _texto_caixa(pg, fitz.Rect(corpo.x0, corpo.y0, q.x0 - 3, corpo.y1), it['sku'], NEGRITO, 40, 5, centro=True, max_linhas=3, sku=True)
         _qtd(pg, q, it['qtd'], it['qtd'] > 1)
         return
     h = corpo.height / len(itens)
@@ -847,14 +846,14 @@ def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
         r = fitz.Rect(corpo.x0, corpo.y0 + n * h, corpo.x1, corpo.y0 + (n + 1) * h)
         if n:
             pg.draw_line((r.x0, r.y0), (r.x1, r.y0), color=(0, 0, 0), width=0.8, dashes='[2 1.5] 0')
-        lq = min(h - 2, 30) * 1.15
+        lq = min(h - 2, 30) * 1.4
         q = fitz.Rect(r.x1 - lq, r.y0 + 1, r.x1, r.y1 - 1)
         _qtd(pg, q, it['qtd'], it['qtd'] > 1)
         _texto_caixa(pg, fitz.Rect(r.x0, r.y0 + 1, q.x0 - 2, r.y1 - 1), it['sku'], NEGRITO, 22, 4, max_linhas=2, sku=True)
 
 
 def gerar_pequena(etqs, impresso=''):
-    """PDF de etiquetas 40x40 mm para conferir devoluções: 2 por venda (DENTRO e FORA da embalagem), na mesma ordem
+    """PDF de etiquetas 60x40 mm (deitadas) para conferir devoluções: 2 por venda (DENTRO e FORA da embalagem), na mesma ordem
     e numeração "Nº x/N" da etiqueta grande, só SKU e quantidade. Venda com mais de 3 produtos continua em outra
     etiqueta ("parte 2/2"), também em 2 vias."""
     doc = fitz.open()
@@ -865,7 +864,7 @@ def gerar_pequena(etqs, impresso=''):
             blocos = [itens[i:i + PEQ_ITENS] for i in range(0, len(itens), PEQ_ITENS)] or [[]]
             for parte, bloco in enumerate(blocos, 1):
                 for via in (1, 2):
-                    pg = doc.new_page(width=PEQ, height=PEQ)
+                    pg = doc.new_page(width=PEQ_L, height=PEQ_A)
                     for nome, arq in _ARQ_FONTES.items():
                         pg.insert_font(fontname=nome, fontfile=_os.path.join(_PASTA_FONTES, arq))
                     _desenha_pequena(pg, e, total, via, bloco, parte, len(blocos), impresso)

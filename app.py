@@ -361,11 +361,11 @@ def _nome_arquivo(prefixo, impresso):
 
 @app.post('/api/etiquetas/pequena')
 def api_etiquetas_pequena():
-    """Etiquetas 40x40 de conferência de devolução: 2 por venda (dentro e fora da embalagem), mesma ordem e numeração."""
+    """Etiquetas 60x40 de conferência de devolução: 2 por venda (dentro e fora da embalagem), mesma ordem e numeração."""
     try:
         _, etqs, impresso = _form_etiquetas()
         pdf = etiquetas.gerar_pequena(etqs, impresso)
-        log.info('ETIQUETAS pequenas 40x40 geradas: %d vendas', len(etqs))
+        log.info('ETIQUETAS pequenas 60x40 geradas: %d vendas', len(etqs))
         return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo(('elisson_' if request.form.get('prefixo') == 'elisson' else '') + ('pequena_reimpressao' if request.form.get('reimpressao') == '1' else 'pequena'), impresso))
     except Exception as exc:
         return _erro_etiquetas(exc)

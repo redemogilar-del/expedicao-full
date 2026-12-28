@@ -46,14 +46,37 @@ const chaveSku = r => r.sku || r.mlb;
 const DIAS_A_ENVIAR = 30;   // o UpSeller não tem filtro de data; o Mercado Livre só deixa ler até 31 dias por vez, então olhamos os últimos 30 dias de pedidos pagos (pedido a enviar mais antigo que isso quase não existe)
 const dataIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 // pedidos pagos que AINDA NÃO FORAM ENVIADOS (como a lista "Para enviar" do UpSeller), mesmo de dias anteriores
-async function buscar(){
+// Vendas Mercado Livre: a lista vem da cópia que o servidor mantém (espelho.py); só a primeira leitura depois de o servidor acordar demora
+let TROCADOS = {};      // SKU trocado no ML por esta tela: o pedido antigo continua vindo com o SKU de antes
+let COPIA = '', TRABALHANDO = false, ATUALIZANDO = false, ULTIMO_USO = Date.now();
+const pedirCopia = (contas, extra) => json('/api/vendas/espelho', Object.assign({contas, etapa: $('vEtapa').value, prazo: $('vPrazo').value}, extra));
+async function lerCopia(contas){
+  for (;;) {
+    const d = await comTentativas(() => pedirCopia(contas));
+    if (d.pronto) { situacaoCopia(d); return d; }
+    const parou = Object.entries(d.contas).find(([, s]) => !s.pronto && !s.lendo && s.erro);
+    if (parou) throw new Error(parou[0] + ': ' + parou[1].erro + ' Tente de novo em 1 minuto.');
+    const faltam = Object.entries(d.contas).filter(([, s]) => !s.pronto);
+    progresso('Lendo as vendas no Mercado Livre (demora só na primeira vez; depois a lista fica guardada e se atualiza sozinha). ' + faltam.map(([c, s]) => c + ': ' + (s.total ? s.feitos + ' de ' + s.total + ' pedidos' : 'lendo a lista…')).join(' · '),
+      5 + 55 * faltam.reduce((t, [, s]) => t + (s.total ? s.feitos / s.total : 0), 0) / faltam.length);
+    await new Promise(ok => setTimeout(ok, 1500));
+  }
+}
+function situacaoCopia(d, extra){
+  const lendo = Object.values(d.contas).some(s => s.lendo), erros = Object.entries(d.contas).filter(([, s]) => s.erro);
+  $('vCopia').hidden = false;
+  $('vCopiaTxt').textContent = 'Vendas lidas do Mercado Livre: ' + Object.entries(d.contas).map(([c, s]) => c + ' às ' + s.quando).join(' · ') + '. ' + (lendo ? 'Atualizando agora… ' : 'Atualiza sozinho a cada 5 minutos com a tela aberta. ')
+    + (extra || '') + erros.map(([c, s]) => 'A última atualização da ' + c + ' falhou: ' + s.erro + ' ').join('');
+}
+async function buscar(automatica){
   const enviar = true;
   MODO_ENVIAR = enviar;
   const escolhida = $('vEConta').value, contas = escolhida === 'TODAS' ? ['ML19', 'ML44', 'SHOPEE'] : escolhida === 'AMBAS' ? ['ML19', 'ML44'] : [escolhida];
   const hoje = new Date(), ini = new Date(); ini.setDate(ini.getDate() - DIAS_A_ENVIAR);
   const de = dataIso(ini), ate = dataIso(hoje);
-  travarBusca(true); mensagem(''); $('vResultado').hidden = true;
+  TRABALHANDO = true; COPIA = ''; travarBusca(true); mensagem(''); $('vResultado').hidden = true;
   try {
+    FILTRO = {conta: escolhida, de, ate, enviar, etapa: enviar ? $('vEtapa').value : 'todos', prazo: enviar ? $('vPrazo').value : '', expira_horas: enviar && $('vEExpira').value !== '' ? Number($('vEExpira').value) : null};
     UPS = null; UPF.clear(); UPS_FILTRO = 'todos'; $('vUpsRes').textContent = '';
     RAW = []; SEL.clear(); OVR = {}; INFO = {}; PEND = new Set(); RES = {}; IMPOSTOS = {}; VERSAO++;
     DIV = new Map(); DIV_SEL = new Set(); DIV_SO = false; $('vDivCaixa').hidden = true; $('vPainelAviso').hidden = true;
@@ -61,7 +84,8 @@ async function buscar(){
     const mostra = () => progresso(contas.map(c => c + ': ' + (andamento[c].total ? Math.min(andamento[c].off, andamento[c].total) + ' de ' + andamento[c].total + ' pedidos' : 'lendo…')).join(' · ') + (enviar ? ' (só os que faltam enviar)' : ''),
       5 + 55 * contas.reduce((t, c) => t + (andamento[c].total ? Math.min(1, andamento[c].off / andamento[c].total) : 0), 0) / contas.length);
     const pedir = (conta, off) => comTentativas(() => json('/api/vendas/pedidos', {conta, de, ate, offset: off, somente_a_enviar: enviar, etapa: enviar ? $('vEtapa').value : 'todos', prazo: enviar ? $('vPrazo').value : '', expira_horas: enviar && $('vEExpira').value !== '' ? Number($('vEExpira').value) : null}));
-    await Promise.all(contas.map(async conta => {          // as duas contas são lidas ao mesmo tempo
+    if (DIRETO) { const d = await lerCopia(contas); RAW = d.itens; COPIA = d.versao; }
+    else await Promise.all(contas.map(async conta => {          // as duas contas são lidas ao mesmo tempo
       mostra();
       let d = await pedir(conta, 0);                        // 1ª página: descobre o total
       RAW.push(...d.itens); andamento[conta] = {off: d.proximo, total: d.total}; mostra();
@@ -75,7 +99,7 @@ async function buscar(){
         }
       }));
     }));
-    if (!RAW.length) { progresso(null); mensagem(DIRETO ? 'Nenhuma venda em "' + NOME_LISTA[$('vPrazo').value] + '" nessa etapa.' : 'Nenhum pedido pago esperando envio nessa etapa.', ''); travarBusca(false); return; }
+    if (!RAW.length) { progresso(null); mensagem(DIRETO ? 'Nenhuma venda em "' + NOME_LISTA[$('vPrazo').value] + '" nessa etapa.' : 'Nenhum pedido pago esperando envio nessa etapa.', ''); TRABALHANDO = false; travarBusca(false); return; }
     const skus = [...new Set(RAW.map(r => r.sku).filter(Boolean))]; CAD = {};
     for (let i = 0; i < skus.length; i += 100) {
       progresso('Lendo custos e margens na planilha (' + Math.min(i + 100, skus.length) + ' de ' + skus.length + ' SKUs)…', 60 + 30 * i / skus.length);
@@ -86,7 +110,6 @@ async function buscar(){
     const imp = await comTentativas(() => json('/api/vendas/impostos', {contas: contasVistas}));
     IMPOSTOS = imp.impostos;
     const falhas = Object.entries(imp.erros || {}).map(([c, e]) => c + ': ' + e);
-    FILTRO = {de, ate, enviar, etapa: enviar ? $('vEtapa').value : 'todos', prazo: enviar ? $('vPrazo').value : '', expira_horas: enviar && $('vEExpira').value !== '' ? Number($('vEExpira').value) : null};
     PERIODO = de === ate ? de.split('-').reverse().join('/') : de.split('-').reverse().join('/') + ' a ' + ate.split('-').reverse().join('/'); DIA = ate;
     if (enviar) PERIODO = (DIRETO ? (FILTRO.prazo === 'proximos' ? 'Próximos dias' : FILTRO.prazo === 'hoje' ? 'Envios de hoje' : 'Atrasadas') + ' (' : 'A enviar hoje (pedidos de ') + PERIODO + ')';
     progresso('Calculando o lucro…', 95);
@@ -94,11 +117,50 @@ async function buscar(){
     LOJA = ''; URGENTE = false; aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
     if (!LINHAS.some(r => r.grupo !== 'full' && r.grupo === 'a_enviar')) sub = 'todos';
     ETQ = {}; ETQ_VISTOS = new Set(); ETQ_ERRO = '';
-    $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas(); iniciarDivididas();
+    $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas(); iniciarDivididas(!automatica);
     if (falhas.length && !$('vImposto').value) mensagem('Não consegui ler o imposto da planilha (' + falhas.join(' · ') + '). As vendas dessa conta ficam "Sem dados" até você digitar o imposto no campo.', 'erro');
-    $('vResultado').scrollIntoView({behavior: 'smooth'});
-  } catch (err) { progresso(null); mensagem(err.message, 'erro'); }
-  travarBusca(false);
+    if (!automatica) $('vResultado').scrollIntoView({behavior: 'smooth'});
+  } catch (err) { COPIA = ''; progresso(null); mensagem(err.message, 'erro'); }
+  TRABALHANDO = false; travarBusca(false);
+}
+// ---------- atualização sozinha (só Vendas Mercado Livre) ----------
+// Troca as linhas sem perder o que a pessoa marcou ou digitou. Com um painel aberto ou um campo em edição, espera: nada muda debaixo da mão dela.
+const ocupado = () => TRABALHANDO || DIV_ENVIANDO || [...document.querySelectorAll('.painel-preco')].some(p => !p.hidden)
+  || (document.activeElement && $('vCorpo').contains(document.activeElement) && document.activeElement.type !== 'checkbox');
+const chavesDas = linhas => { const n = {}; return linhas.map(r => { const k = [r.conta, r.pedido, r.mlb, r.sku_orig === SEM_SKU ? '' : r.sku_orig || r.sku || ''].join('|'); n[k] = (n[k] || 0) + 1; return k + '|' + n[k]; }); };
+const EDITAVEIS = ['sku', 'sku_orig', 'frete', 'frete_orig', 'frete_editado'];
+const edicoes = () => { const e = {}; chavesDas(RAW).forEach((k, i) => { const r = RAW[i]; if (!r.sku_orig && r.frete_editado !== '1') return; e[k] = {}; for (const c of EDITAVEIS) if (r[c] !== undefined && (c.startsWith('sku') ? r.sku_orig : r.frete_editado === '1')) e[k][c] = r[c]; }); return e; };
+async function atualizarSozinho(forcar){
+  if (ATUALIZANDO || TRABALHANDO || !COPIA) return;
+  ATUALIZANDO = true;
+  const versao = VERSAO, filtro = FILTRO;
+  try {
+    const conta = filtro.conta, contas = conta === 'AMBAS' ? ['ML19', 'ML44'] : [conta];
+    const d = await json('/api/vendas/espelho', {contas, etapa: filtro.etapa, prazo: filtro.prazo, versao: COPIA, forcar: !!forcar});
+    if (versao !== VERSAO) return;
+    if (!d.pronto || d.igual) { situacaoCopia(d); return; }
+    if (ocupado()) { situacaoCopia(d, 'Há mudanças na lista: elas entram quando você fechar o painel ou sair do campo que está editando. '); return; }
+    if (!RAW.length || !d.itens.length) { buscar(true); return; }          // de vazia para cheia (ou o contrário): monta a tela de novo
+    for (const x of d.itens) { const n = TROCADOS[x.conta + '|' + (x.anuncio || x.mlb) + '|' + (x.sku || '')]; if (n) x.sku = n; }
+    const antes = edicoes(), marca = JSON.stringify(antes), novas = d.itens;
+    chavesDas(novas).forEach((k, i) => { if (antes[k]) Object.assign(novas[i], antes[k]); });
+    const skus = [...new Set(novas.map(r => r.sku).filter(s => s && !CAD[s]))], cad = {};
+    for (let i = 0; i < skus.length; i += 100) Object.assign(cad, (await json('/api/vendas/cadastro', {skus: skus.slice(i, i + 100)})).cadastro);
+    const semImposto = [...new Set(novas.map(r => r.conta))].filter(c => !IMPOSTOS[c]);
+    const imp = semImposto.length ? (await json('/api/vendas/impostos', {contas: semImposto})).impostos : {};
+    if (versao !== VERSAO) return;
+    Object.assign(CAD, cad); Object.assign(IMPOSTOS, imp);
+    const par = JSON.stringify([parametros(), OVR]), c = await json('/api/vendas/calcular', {linhas: novas, cadastro: cadastroEfetivo(), parametros: parametros()});
+    if (versao !== VERSAO || ocupado() || JSON.stringify(edicoes()) !== marca || JSON.stringify([parametros(), OVR]) !== par) return;      // a pessoa mexeu enquanto eu lia: tento na próxima
+    const velhas = chavesDas(RAW), marcadas = new Set([...SEL].map(i => velhas[i])), chaves = chavesDas(novas), vistas = new Set(velhas), ficaram = new Set(chaves);
+    const entraram = chaves.filter(k => !vistas.has(k)).length, sairam = velhas.filter(k => !ficaram.has(k)).length;
+    RAW = novas; LINHAS = c.linhas.map((r, i) => Object.assign(r, {_i: i}));
+    SEL = new Set(chaves.map((k, i) => marcadas.has(k) ? i : -1).filter(i => i >= 0)); COPIA = d.versao;
+    situacaoCopia(d, entraram || sairam ? 'Na última mudança: ' + entraram + ' linha(s) entraram e ' + sairam + ' saíram. ' : '');
+    desenhar(); carregarEtiquetas();
+    if ([...DIV.values()].some(x => x.estado === 'lendo')) lerEstadosDivididas();
+  } catch (e) { $('vCopiaTxt').textContent = 'Não consegui atualizar agora (' + e.message + '). A lista abaixo é a da última leitura; tento de novo sozinho.'; }
+  finally { ATUALIZANDO = false; }
 }
 // cadastro da planilha + o que foi digitado na tela (custo e margem mínima valem para o SKU inteiro)
 function cadastroEfetivo(){
@@ -782,6 +844,7 @@ $('vSkuOk').onclick = async () => {
         if (r.status === 'OK') { ok++; for (const t of lote.find(a => a.mlb === r.mlb).trocas) novos[conta + '|' + r.mlb + '|' + t.sku_atual] = t.sku_novo; }
       }
     });
+    Object.assign(TROCADOS, novos);
     for (const x of RAW) { const id = x.anuncio || x.mlb, n = novos[x.conta + '|' + id + '|' + (x.sku || '')]; if (n) x.sku = n; if (x.sku_orig && novos[x.conta + '|' + id + '|' + (x.sku_orig === SEM_SKU ? '' : x.sku_orig)] === x.sku) delete x.sku_orig; }      // as vendas que usavam o SKU antigo passam a usar o novo
     const faltam = [...new Set(Object.values(novos))].filter(k => !CAD[k]);
     for (let i = 0; i < faltam.length; i += 100) Object.assign(CAD, (await json('/api/vendas/cadastro', {skus: faltam.slice(i, i + 100)})).cadastro);
@@ -837,6 +900,9 @@ if (DIRETO) {
   const buscarLista = prazo => { $('vPrazo').value = prazo; buscar(); };
   $('vAtrasadas').onclick = () => buscarLista($('vComHoje').checked ? 'hoje' : 'atrasadas');
   $('vProximos').onclick = () => buscarLista('proximos');
+  $('vCopiaJa').onclick = () => atualizarSozinho(true);
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(ev, () => { ULTIMO_USO = Date.now(); }, {passive: true});
+  setInterval(() => { if (!document.hidden && Date.now() - ULTIMO_USO < 30 * 60000) atualizarSozinho(); }, 15000);      // tela esquecida aberta não segura o servidor gratuito acordado
 } else $('vEnviar').onclick = () => buscar();
 
 // ---------- resumo do que ficou para fazer na mão ----------
@@ -961,13 +1027,13 @@ async function avisarDivididas(lista, automatico){
   } catch (e) { divMsg('Parei o envio: ' + e.message + ' Busque de novo para ver quais já foram avisadas antes de tentar outra vez.', 'erro'); }
   DIV_ENVIANDO = false; $('vDivEntendi').checked = false; desenharDivididas();
 }
-async function iniciarDivididas(){
+async function iniciarDivididas(podeAvisar){
   montarDivididas();
   DIV_SEL = new Set(DIV.keys());
   desenharDivididas(); if (!DIV.size) return;
   await lerEstadosDivididas();
   desenharDivididas();
-  if (DIV_AUTO) await avisarDivididas([...DIV.values()].filter(d => d.estado === 'pode'), true);
+  if (DIV_AUTO && podeAvisar) await avisarDivididas([...DIV.values()].filter(d => d.estado === 'pode'), true);
 }
 $('vDivTodos').onchange = e => { for (const k of DIV.keys()) { if (e.target.checked) DIV_SEL.add(k); else DIV_SEL.delete(k); } desenharDivididas(); };
 $('vDivEntendi').onchange = desenharDivididas;
@@ -1040,3 +1106,4 @@ function imprimirTelas(telas, classe, alt){
   setTimeout(() => window.print(), 50);
 }
 $('vAvisoImprimir').onclick = () => imprimirTelas(AVISO_TELAS, '', 'Etiqueta de aviso');
+if (DIRETO) { $('vPrazo').value = 'atrasadas'; buscar(true); }      // a tela já abre com a lista pronta (no fim do arquivo: usa variáveis de todos os blocos)

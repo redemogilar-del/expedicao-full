@@ -79,15 +79,15 @@ async function carregarPrazos(){
 
 // ---------- lista ----------
 async function carregar(){
-  const pedido = ++BUSCA_ATUAL, dias = $('pDias').value ? Number($('pDias').value) : null, situacao = $('pSituacao').value;
+  const pedido = ++BUSCA_ATUAL, situacao = $('pSituacao').value;   // lê tudo; o período é aplicado na tela (`noPeriodo`), para contar também as mais antigas
   $('pAtualizar').disabled = true; $('pTotal').textContent = 'Buscando perguntas…'; mensagem('');
-  const res = await Promise.allSettled(CONTAS.map(conta => jsonLeitura('/api/perguntas/listar', {conta, situacao, dias, detalhes: false})));
+  const res = await Promise.allSettled(CONTAS.map(conta => jsonLeitura('/api/perguntas/listar', {conta, situacao, dias: null, detalhes: false})));
   if (pedido !== BUSCA_ATUAL) return;
   const avisos = []; PERGUNTAS = [];
   res.forEach((r, i) => {
     if (r.status === 'rejected') { avisos.push(CONTAS[i] + ': ' + r.reason.message); return; }
     PERGUNTAS.push(...r.value.perguntas);
-    if (r.value.incompleto) avisos.push(CONTAS[i] + ': mostrando só as ' + r.value.perguntas.length + ' mais recentes de ' + r.value.total + '. Escolha um período menor.');
+    if (r.value.incompleto) avisos.push(CONTAS[i] + ': mostrando só as ' + r.value.perguntas.length + ' mais recentes de ' + r.value.total + '.');
   });
   RETORNOS.clear(); CONFIRMANDO.clear(); mensagem(avisos.join(' '));
   const lista = filtradas();
@@ -100,7 +100,7 @@ const LOTE_DETALHES = 20;
 async function completar(pedido, avisos){
   const falhou = new Set();
   await Promise.all(CONTAS.map(async conta => {
-    const minhas = filtradas(true).filter(q => q.conta === conta);
+    const minhas = filtradas(true).filter(q => q.conta === conta && !q.pronta);
     for (let i = 0; i < minhas.length && pedido === BUSCA_ATUAL; i += LOTE_DETALHES) {
       const lote = minhas.slice(i, i + LOTE_DETALHES);
       try {
@@ -114,9 +114,17 @@ async function completar(pedido, avisos){
   }));
   if (pedido === BUSCA_ATUAL && falhou.size) mensagem([...avisos, [...falhou].join(' e ') + ': não consegui ler os dados de alguns anúncios. Clique em Atualizar.'].join(' '));
 }
+// Período da tela (padrão: últimos 7 dias; as mais antigas só saem da vista, nada é apagado nem respondido no ML).
+function noPeriodo(q){
+  const dias = Number($('pDias').value);
+  if (!dias) return true;
+  const quando = Date.parse(q.data);
+  return !quando || quando >= Date.now() - dias * 86400000;
+}
 function filtradas(todas){
   const conta = todas ? '' : $('pConta').value, termo = todas ? '' : $('pBusca').value.trim().toLowerCase(), sinal = $('pOrdem').value === 'asc' ? 1 : -1;
   const lista = PERGUNTAS.filter(q => {
+    if (!noPeriodo(q)) return false;
     if (conta && q.conta !== conta) return false;
     if (!termo) return true;
     return [q.texto, q.mlb, q.comprador, q.item && q.item.sku, q.item && q.item.titulo].some(v => String(v || '').toLowerCase().includes(termo));
@@ -125,7 +133,9 @@ function filtradas(todas){
 }
 function desenhar(){
   const lista = filtradas();
-  $('pTotal').textContent = lista.length + (lista.length === 1 ? ' pergunta' : ' perguntas');
+  const fora = PERGUNTAS.filter(q => !noPeriodo(q)), porConta = c => fora.filter(q => q.conta === c).length;
+  $('pTotal').textContent = lista.length + (lista.length === 1 ? ' pergunta' : ' perguntas') +
+    (fora.length ? ' · fora do período (mais antigas, escondidas): ' + fora.length + ' (ML19: ' + porConta('ML19') + ', ML44: ' + porConta('ML44') + ')' : '');
   const foco = document.activeElement, campo = foco && foco.dataset ? foco.dataset.campo : '', ini = campo ? foco.selectionStart : 0, fim = campo ? foco.selectionEnd : 0;
   $('pLista').replaceChildren(...lista.map(cartao));
   if (campo) {   // a tela se redesenha quando algo chega; quem está digitando continua no mesmo ponto
@@ -307,7 +317,7 @@ function visao(expandida){
 $('pExpandida').onclick = () => visao(true);
 $('pColapsada').onclick = () => visao(false);
 $('pAtualizar').onclick = carregar;
-$('pDias').onchange = carregar;
+$('pDias').onchange = () => { desenhar(); completar(BUSCA_ATUAL, []); };
 $('pSituacao').onchange = carregar;
 $('pConta').onchange = desenhar;
 $('pOrdem').onchange = desenhar;

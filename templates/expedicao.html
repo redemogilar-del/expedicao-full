@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block titulo %}Expedição ML — Expedição Mogilar{% endblock %}
+{% block corpo %}
+<h1>Expedição Mercado Livre</h1>
+<p class="suave">Puxe as vendas, imprima a etiqueta e bipe o pacote. A nota continua sendo emitida no UpSeller: quando ela chega ao Mercado Livre, a venda passa para "Pronta para imprimir". Cada passo fica registrado e a venda é conferida de novo no Mercado Livre antes de cada um.</p>
+{% if not banco_ligado %}<p class="aviso erro" role="alert">O banco de dados ainda não está ligado. Dá para puxar e ver as vendas, mas imprimir e bipar ficam travados para nada sair repetido.</p>{% endif %}
+<section class="cartao">
+  <div class="ex-campos">
+    <label>Seu nome<input type="text" id="xQuem" maxlength="80" autocomplete="name"></label>
+    <label>Loja<select id="xConta"><option value="">ML19 e ML44</option><option value="ML19">ML19 (VEDAPRO)</option><option value="ML44">ML44 (MOGICOR)</option></select></label>
+  </div>
+  <div class="barra">
+    <button type="button" class="primario" id="xHoje">Puxar envios de hoje e atrasados</button>
+    <button type="button" id="xProximos" class="sec">Puxar próximos dias</button>
+    <button type="button" id="xConferir" class="sec">Procurar canceladas</button>
+  </div>
+  <p id="xProg" class="suave" role="status"></p>
+</section>
+<p id="xMsg" class="aviso" hidden role="alert"></p>
+<section id="xRes" hidden>
+  <div class="ex-etapas" id="xEtapas" role="tablist" aria-label="Etapas"></div>
+  <p class="suave" id="xDica"></p>
+  <div class="barra">
+    <button type="button" class="primario" id="xNota" hidden>Ver se a nota já chegou</button>
+    <button type="button" class="primario" id="xPdf" hidden>Imprimir etiquetas (PDF)</button>
+    <button type="button" id="xZpl" class="sec" hidden>Etiquetas para Zebra (.zpl)</button>
+    <button type="button" class="primario" id="xSeparei" hidden>Já separei estes pacotes</button>
+    <a id="xIrBipar" class="botao" href="/bipar" hidden>Abrir tela de bipar</a>
+    <span id="xMarc" class="suave"></span>
+  </div>
+  <section id="xPainel" class="cartao ex-painel" hidden aria-live="polite"></section>
+  <div class="tabela-rolagem"><table class="ex-tabela"><thead><tr>
+    <th><input type="checkbox" id="xTodas" aria-label="Marcar todas"></th><th>Loja</th><th>Venda / envio</th><th>Produtos</th><th>Enviar até</th><th>Situação</th></tr></thead>
+    <tbody id="xLinhas"></tbody></table></div>
+</section>
+<section class="cartao">
+  <h2>Registro do que foi feito</h2>
+  <div class="ex-campos">
+    <label>De<input type="date" id="xDe" value="{{ hoje }}"></label><label>Até<input type="date" id="xAte" value="{{ hoje }}"></label>
+    <button type="button" id="xHist" class="sec">Baixar em Excel</button>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='expedicao.js') }}" data-banco="{{ 1 if banco_ligado else 0 }}" data-imprimir="{{ max_imprimir }}" data-conferir="{{ max_conferir }}" id="xScript"></script>{% endblock %}

@@ -21,3 +21,5 @@ services:
         sync: false
       - key: EXP_TOKEN_URL_ML44
         sync: false
+      - key: EXP_BANCO_URL          # PostgreSQL do fluxo de expedição (Internal Database URL)
+        sync: false

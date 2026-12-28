@@ -913,11 +913,44 @@ def _pedido_do_envio(tk, envio, sh):
     return ''
 
 
+_PEDIDO_CANCELADO = ('cancelled', 'invalid', 'pending_cancel')
+
+
+def _situacao_envio(tk, envio, sh, ped, od):
+    """'cancelada', 'ok' ou '' (não deu para saber). Cancelada = o envio foi cancelado ou nenhum pedido DESTE envio continua de pé;
+    carrinho com só uma parte cancelada continua 'ok'. `od` = o pedido `ped`, já lido."""
+    if str(sh.get('status') or '').lower() in ('cancelled', 'canceled'):
+        return 'cancelada'
+
+    def deste(o):
+        """True = pedido de pé neste envio; False = cancelado; None = foi para outro envio."""
+        if str(o['status']).lower() in _PEDIDO_CANCELADO:
+            return False
+        outro = str((o.get('shipping') or {}).get('id') or '')
+        return None if outro and outro != str(envio) else True
+    if not sh.get('status') or not isinstance(od, dict) or not od.get('status'):
+        return ''
+    vistos = [deste(od)]
+    if vistos[0]:
+        return 'ok'
+    itens, _ = _get(tk, '/shipments/%s/items' % envio)
+    if not isinstance(itens, list):
+        return ''
+    for oid in sorted({str(i['order_id']) for i in itens if isinstance(i, dict) and i.get('order_id')} - {ped}):
+        o, _ = _get(tk, '/orders/%s' % oid)
+        if not isinstance(o, dict) or not o.get('status'):
+            return ''
+        vistos.append(deste(o))
+        if vistos[-1]:
+            return 'ok'
+    return 'cancelada' if False in vistos else ''
+
+
 def info_envio_ml(envio, tokens, conta_provavel=''):
-    """{envio, conta, pedido, venda, coleta_dt, erro}: acha de qual conta é o envio (só a dona lê) e o nº da venda
+    """{envio, conta, pedido, venda, coleta_dt, situacao, erro}: acha de qual conta é o envio (só a dona lê) e o nº da venda
     (carrinho/pack_id quando houver, que é o nº que o ML mostra em Vendas; senão o id do pedido).
     `tokens` = {conta: token}; a conta lida na etiqueta (`conta_provavel`) é tentada primeiro."""
-    saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'erro': ''}
+    saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'situacao': '', 'erro': ''}
     if not _RE_NUM.match(str(envio or '')):
         saida['erro'] = 'nº de envio inválido'
         return saida
@@ -937,7 +970,9 @@ def info_envio_ml(envio, tokens, conta_provavel=''):
             saida['pedido'] = ped
             od, _ = _get(tk, '/orders/%s' % ped)
             saida['venda'] = str((od or {}).get('pack_id') or ped)
+            saida['situacao'] = _situacao_envio(tk, envio, sh, ped, od)
         else:
+            saida['situacao'] = 'cancelada' if str(sh.get('status') or '').lower() in ('cancelled', 'canceled') else ''
             saida['erro'] = 'o Mercado Livre não informou o pedido deste envio'
         return saida
     saida['erro'] = 'não consegui ler o envio no Mercado Livre (%s)' % (saida['erro'] or 'sem resposta')

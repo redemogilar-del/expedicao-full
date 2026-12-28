@@ -53,19 +53,22 @@ def _pelo_ml_hub(dados):
 
 
 def _chamar(**dados):
-    """Dois caminhos para a mesma planilha; o que funcionou por último é tentado primeiro. Os dois falhando, vale o erro do caminho direto."""
+    """Dois caminhos para a mesma planilha; o que funcionou por último é tentado primeiro. Os dois falhando, a mensagem traz os dois motivos."""
     caminhos = [_pelo_direto, _pelo_ml_hub]
     if _CACHE.get('ml_hub'):
         caminhos.reverse()
-    erros = {}
+    erros = []
     for f in caminhos:
         try:
             d = f(dados)
             _CACHE['ml_hub'] = f is _pelo_ml_hub
             return d
         except fontes.FonteIndisponivel as exc:
-            erros[f] = exc
-    raise erros[_pelo_direto]
+            erros.append((f, str(exc)))
+    direto = dict(erros)[_pelo_direto]
+    reserva = dict(erros)[_pelo_ml_hub]
+    # Os dois falharam: mostra os dois motivos (antes só o do caminho direto aparecia e o da reserva se perdia).
+    raise fontes.FonteIndisponivel('%s | Caminho reserva (Apps Script do ML Hub): %s' % (direto, reserva))
 
 
 def _txt(v, limite):

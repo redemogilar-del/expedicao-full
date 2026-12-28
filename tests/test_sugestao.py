@@ -336,6 +336,13 @@ class TestChamadaIA(unittest.TestCase):
             with self.assertRaises(fontes.FonteIndisponivel):
                 sugestao._chamar_ia('c', 'p')
 
+    def test_modelo_sobrecarregado_passa_para_o_reserva(self):
+        cheio = mock.Mock(status_code=503, ok=False, text='overloaded')
+        boa = mock.Mock(status_code=200, ok=True, json=lambda: {'candidates': [{'content': {'parts': [{'text': 'x'}]}}]})
+        with mock.patch.dict(os.environ, {'EXP_GEMINI_KEY': 'k'}), mock.patch.object(sugestao.requests, 'post', side_effect=[cheio, cheio, boa]) as p:
+            self.assertEqual(sugestao._chamar_ia('c', 'p')[0], 'x')
+        self.assertTrue(p.call_args.args[0].endswith('/%s:generateContent' % sugestao.MODELOS_RESERVA[0]))
+
     def test_erros_explicam_o_que_fazer(self):
         self.assertIn('recusou a chave', self._chamar(status=400, texto='API key not valid')[0])
         self.assertIn('EXP_IA_MODELO', self._chamar(status=404)[0])

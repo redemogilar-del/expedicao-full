@@ -21,6 +21,7 @@ import perguntas
 
 URL_IA = 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent'
 MODELO_PADRAO = 'gemini-3.6-flash'
+MODELOS_RESERVA = ('gemini-3.8-flash', 'gemini-3.5-flash-lite')   # usados quando o principal está sobrecarregado (503); EXP_IA_MODELO_RESERVA troca a lista
 MAX_DESCRICAO = 3000
 MAX_ATRIBUTOS = 40
 MAX_VARIACOES = 60              # cortar variação faria a IA dizer que não existe uma cor ou medida que existe
@@ -199,18 +200,25 @@ def _chamar_ia(contexto, pergunta):
              'generationConfig': {'maxOutputTokens': MAX_SAIDA, 'responseMimeType': 'application/json', 'thinkingConfig': {'thinkingLevel': 'low'},
                                   'responseSchema': {'type': 'OBJECT', 'properties': {'resposta': {'type': 'STRING'}, 'falta': {'type': 'STRING'}}, 'required': ['resposta', 'falta']}}}
     r = None
-    for tentativa in range(3):  # IA sobrecarregada (429/500/503) costuma passar em segundos; gerar rascunho é seguro repetir
+    reservas = [m.strip() for m in (os.environ.get('EXP_IA_MODELO_RESERVA') or ','.join(MODELOS_RESERVA)).split(',') if re.match(r'^[\w.-]{1,60}$', m.strip()) and m.strip() != modelo]
+    # Principal 2x; se continuar sobrecarregado (429/5xx), passa para os modelos reserva (1x cada). Gerar rascunho é seguro repetir.
+    for i, m in enumerate([modelo, modelo] + reservas):
+        modelo_usado = m
         try:
-            r = requests.post(URL_IA % modelo, headers={'x-goog-api-key': chave, 'content-type': 'application/json'}, json=corpo, timeout=(5, 40))
+            r = requests.post(URL_IA % m, headers={'x-goog-api-key': chave, 'content-type': 'application/json'}, json=corpo, timeout=(5, 40))
         except requests.RequestException:
             r = None
         if r is not None and r.status_code == 400 and 'thinking' in r.text.lower() and 'thinkingConfig' in corpo['generationConfig']:
             corpo['generationConfig'].pop('thinkingConfig')          # modelo que não aceita escolher o nível: usa o padrão dele
-            continue
-        if r is not None and r.status_code not in (429, 500, 502, 503, 504):
-            break
-        if tentativa < 2:
-            time.sleep(2 * (tentativa + 1))
+            try:
+                r = requests.post(URL_IA % m, headers={'x-goog-api-key': chave, 'content-type': 'application/json'}, json=corpo, timeout=(5, 40))
+            except requests.RequestException:
+                r = None
+        if r is not None and r.status_code not in (429, 500, 502, 503, 504) and not (r.status_code == 404 and i > 1):
+            break                       # 404 num modelo reserva = nome não existe: tenta o próximo
+        if i == 0:
+            time.sleep(2)
+    modelo = modelo_usado
     if r is None:
         raise fontes.FonteIndisponivel('Não consegui falar com a IA agora. Tente de novo.')
     if r.status_code in (400, 401, 403) and 'API key' in r.text:
@@ -219,7 +227,7 @@ def _chamar_ia(contexto, pergunta):
         raise fontes.FonteIndisponivel('A IA não achou o modelo "%s". Troque o nome em EXP_IA_MODELO no Render.' % modelo)
     if not r.ok:
         if r.status_code in (429, 503):
-            raise fontes.FonteIndisponivel('A IA está sobrecarregada agora (HTTP %s), mesmo depois de 3 tentativas. Espere um minuto e clique em "Sugerir de novo".' % r.status_code)
+            raise fontes.FonteIndisponivel('A IA está sobrecarregada agora (HTTP %s), mesmo tentando outros modelos. Espere um minuto e clique em "Sugerir de novo".' % r.status_code)
         raise fontes.FonteIndisponivel('A IA não respondeu agora (HTTP %s). Tente de novo.' % r.status_code)
     try:
         d = r.json()

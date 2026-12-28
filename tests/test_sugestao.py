@@ -232,6 +232,18 @@ class TestAprendizado(BaseIA):
         self.assertNotIn('emitimos', c)
         self.assertNotIn('outro vendedor', c)
 
+    def test_continuacao_da_conversa_vai_junto(self):
+        lista = [{'id': i, 'seller_id': 99, 'item_id': 'MLB100000001', 'status': 'ANSWERED', 'text': p, 'from': {'id': quem}, 'answer': {'text': r, 'status': 'ACTIVE'}}
+                 for i, p, r, quem in ((1, 'É tecido?', 'É uma manta grossa.', 501), (2, 'Outro assunto', 'Nada a ver.', 9))]
+        base = fontes._ml
+        self.ia(self.OK)
+        with mock.patch.object(fontes, '_ml', lambda tk, c, p=None: {'questions': lista} if c == '/questions/search' else base(tk, c, p)):
+            d = self.sugerir().get_json()
+        self.assertIn('CONVERSA ANTERIOR COM ESTE MESMO CLIENTE', self.chamadas[0][0])
+        self.assertIn('R: É uma manta grossa.', self.chamadas[0][0])
+        self.assertNotIn('Nada a ver.', self.chamadas[0][0])
+        self.assertEqual(d['item']['sku'], 'GEO2')
+
     def test_aprende_com_a_resposta_publicada(self):
         self.f.questoes['111'].update(status='ANSWERED', answer={'text': 'Olá! 150 g/m².', 'status': 'ACTIVE'})
         for rascunho, origem in (('Olá!  150 g/m².', 'IA_SEM_MUDANCA'), ('Olá! 200 g.', 'IA_EDITADA'), ('', 'MANUAL')):

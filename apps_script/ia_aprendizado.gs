@@ -11,6 +11,9 @@
 //      case 'ia_aprendizado_esquecer':
 //        r = iaAprendizadoEsquecer_(b);
 //        break;
+//      case 'ia_conhecimento_sku':
+//        r = iaConhecimentoSku_(b);
+//        break;
 //
 // 2) Cole as funções abaixo no final do Código.gs.
 // 3) Implantar > Gerenciar implantações > lápis > Nova versão > Implantar (a URL não muda).
@@ -111,4 +114,49 @@ function iaAprendizadoEsquecer_(b) {
     sh.getRange(n, IA_CAB_.length).setValue('Não');
     return { ok: true };
   });
+}
+
+// ---------- regras por SKU (planilha "Atualizar Preco ML 44"), SOMENTE LEITURA ----------
+// Mesma leitura do conhecimento_sku.gs, mas por aqui, que já usa a senha do ML Hub. A conta dona deste script precisa enxergar a planilha.
+var IA_PLANILHA_REGRAS_ = '13o8vSBhBSlFcwMtvabwe9zYUadS_XUGiweQm0bqWt7I';
+
+function iaConhN_(s) {
+  return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function iaConhAba_(nome) {
+  const sh = SpreadsheetApp.openById(IA_PLANILHA_REGRAS_).getSheets().find(x => iaConhN_(x.getName()) === iaConhN_(nome));
+  if (!sh) throw Error('Aba "' + nome + '" não encontrada.');
+  return sh.getDataRange().getDisplayValues();
+}
+
+function iaConhColuna_(v, i) {
+  return v.slice(1).map(l => String(l[i] || '').trim()).filter(x => x);
+}
+
+function iaConhecimentoSku_(b) {
+  const skus = b.skus;
+  if (!Array.isArray(skus) || skus.length > 10) throw Error('Lista de SKUs inválida.');
+
+  const g = iaConhAba_('Regras Gerais');
+  const geral = { prompt: iaConhColuna_(g, 0).join('\n'), regras: iaConhColuna_(g, 1), respostas: iaConhColuna_(g, 2) };
+
+  const t = iaConhAba_('Informações por sku');
+  const cab = t[0].map(iaConhN_);
+  const cSku = cab.indexOf('sku'), cFam = cab.indexOf('familia'), cReg = cab.indexOf('regras especiais');
+  if (cSku < 0 || cFam < 0 || cReg < 0) throw Error('A aba "Informações por sku" precisa das colunas SKU, Familia e Regras Especiais.');
+
+  const k = iaConhAba_('Base de Conhecimento');
+  const familias = k[0].map(iaConhN_);
+
+  const saida = {};
+  skus.forEach(sku => {
+    const linha = t.slice(1).find(l => iaConhN_(l[cSku]) === iaConhN_(sku));
+    if (!linha) { saida[sku] = { encontrado: false }; return; }
+    const familia = String(linha[cFam] || '').trim();
+    const col = familia ? familias.indexOf(iaConhN_(familia)) : -1;
+    const base = col < 1 ? [] : k.slice(1).map(l => ({ topico: String(l[0] || '').trim(), texto: String(l[col] || '').trim() })).filter(x => x.texto);
+    saida[sku] = { encontrado: true, familia, regras_especiais: String(linha[cReg] || '').trim(), base_encontrada: col >= 1, base };
+  });
+  return { ok: true, geral, skus: saida };
 }

@@ -28,6 +28,10 @@ assert.deepStrictEqual(r.skus['NAOEXISTE'], { encontrado: false });
 assert.strictEqual(JSON.parse(resp({ chave: 'errada', skus: [] }).s).ok, false);                      // chave errada não lê nada
 assert.strictEqual(JSON.parse(resp({ chave: 'senha-de-teste', skus: [] }).s).ok, true);
 assert.strictEqual(JSON.parse(resp({ chave: 'senha-de-teste', skus: 'x' }).s).ok, false);
+eval(fs.readFileSync(__dirname + '/../apps_script/ia_aprendizado.gs', 'utf8') + '\nglobalThis.pelo = iaConhecimentoSku_;');
+SpreadsheetApp.openById = () => SpreadsheetApp.getActiveSpreadsheet();
+assert.deepStrictEqual(pelo({ skus: ['vp4o_5M2', 'SEMFAM_1', 'SEMBASE_1', 'NAOEXISTE'] }), r);        // o caminho do ML Hub lê igual
+assert.throws(() => pelo({ skus: 'x' }));
 abas.pop();
 assert.strictEqual(JSON.parse(resp({ chave: 'senha-de-teste', skus: [] }).s).ok, false);              // aba faltando: erro claro
 console.log('conhecimento apps script OK');

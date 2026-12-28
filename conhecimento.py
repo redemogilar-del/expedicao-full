@@ -5,15 +5,21 @@ Apps Script da planilha (ação conhecimento_sku; trecho em apps_script/conhecim
 Ordem de prioridade para a IA (a mesma da planilha): Regras Especiais do SKU > Base de Conhecimento da família > anúncio.
 """
 import os
+import threading
+import time
 
 import requests
 
+import aprendizado
 import envios
 import fontes
 
 MAX_SKUS = 10
 LIM = {'prompt': 4000, 'regra': 400, 'resposta': 600, 'especiais': 3000, 'topico': 80, 'base': 1500}
 MAX_REGRAS, MAX_RESPOSTAS, MAX_TOPICOS = 60, 30, 20
+MAX_ESPECIAIS_TOTAL, MAX_BASE_TOTAL = 6000, 6000       # acima disto vai para a IA só o que tem ligação com a pergunta
+TTL = 600                                              # a planilha é grande e demora: a IA reaproveita a leitura por 10 min
+_CACHE, _LOCK = {}, threading.Lock()
 
 
 def configurado():
@@ -25,9 +31,7 @@ def _chamar(acao, **dados):
     if not url.startswith('https://script.google.com/') or not chave:
         raise fontes.FonteIndisponivel('A planilha de conhecimento ainda não está ligada (falta EXP_CONHECIMENTO_URL e EXP_CONHECIMENTO_KEY no Render).')
     try:
-        r = fontes._SESS.post(url, json=dict(dados, chave=chave, acao=acao), timeout=(5, 35), allow_redirects=True)
-        r.raise_for_status()
-        d = r.json()
+        d = fontes._post_planilha(url, dict(dados, chave=chave, acao=acao), 35, tentativas=2)       # só leitura: pode repetir
     except (requests.RequestException, ValueError) as exc:
         raise fontes.FonteIndisponivel('Não consegui falar com a planilha de conhecimento agora (%s). Tente de novo.' % str(exc)[:60])
     if not isinstance(d, dict) or d.get('ok') is not True:
@@ -72,10 +76,33 @@ def ler(skus):
         base = [{'topico': _txt(b.get('topico'), LIM['topico']), 'texto': _txt(b.get('texto'), LIM['base'])} for b in (x.get('base') if isinstance(x.get('base'), list) else []) if isinstance(b, dict) and _txt(b.get('texto'), 1)][:MAX_TOPICOS]
         saida[s] = {'encontrado': x.get('encontrado') is True, 'familia': _txt(x.get('familia'), 80), 'regras_especiais': _txt(x.get('regras_especiais'), LIM['especiais']),
                     'base_encontrada': x.get('base_encontrada') is True, 'base': base}
+    agora = time.monotonic()
+    with _LOCK:
+        _CACHE['geral'] = (geral, agora)
+        for s, x in saida.items():
+            _CACHE['sku:' + s] = (x, agora)
     return {'geral': geral, 'skus': saida}
 
 
-def para_prompt(dados):
+def ler_guardado(skus):
+    """Igual a `ler`, mas reaproveita o que foi lido há menos de 10 minutos. O painel "O que a planilha diz" lê sempre de novo."""
+    lista, agora = _limpar_skus(skus), time.monotonic()
+    with _LOCK:
+        achados = {k: _CACHE[k][0] for k in ['geral'] + ['sku:' + s for s in lista] if k in _CACHE and agora - _CACHE[k][1] < TTL}
+    if len(achados) == len(lista) + 1:
+        return {'geral': achados['geral'], 'skus': {s: achados['sku:' + s] for s in lista}}
+    return ler(lista)
+
+
+def _agrupar(pares):
+    """[(rótulos, texto)] juntando os textos iguais, para a mesma regra não ir repetida para a IA."""
+    grupos = {}
+    for rotulo, texto in pares:
+        grupos.setdefault(texto, []).append(rotulo)
+    return [(', '.join(rotulos), texto) for texto, rotulos in grupos.items()]
+
+
+def para_prompt(dados, pergunta=''):
     """Texto para a IA, na ordem de prioridade da planilha. Vazio se não há nada útil."""
     g, partes = dados['geral'], []
     if g['prompt']:
@@ -84,9 +111,15 @@ def para_prompt(dados):
         partes.append('REGRAS GERAIS:\n' + '\n'.join('- ' + r for r in g['regras']))
     if g['respostas']:
         partes.append('RESPOSTAS PADRÃO (use quando a pergunta for sobre o tema):\n' + '\n\n'.join(g['respostas']))
-    for sku, x in dados['skus'].items():
-        if x['regras_especiais']:
-            partes.append('REGRAS ESPECIAIS DO SKU %s (prioridade máxima):\n%s' % (sku, x['regras_especiais']))
+    regras = ['REGRAS ESPECIAIS DO SKU %s (prioridade máxima):\n%s' % x for x in _agrupar((s, x['regras_especiais']) for s, x in dados['skus'].items() if x['regras_especiais'])]
+    if regras:
+        ficam, fora = aprendizado.recortar(regras, pergunta, MAX_ESPECIAIS_TOTAL)
+        partes += ficam + (['(há regras de outros %d SKUs deste anúncio que não couberam aqui)' % fora] if fora else [])
+    familias = {}
+    for x in dados['skus'].values():
         if x['base']:
-            partes.append('BASE DE CONHECIMENTO DA FAMÍLIA %s (SKU %s):\n%s' % (x['familia'], sku, '\n'.join('%s: %s' % (b['topico'], b['texto']) for b in x['base'])))
+            familias.setdefault(x['familia'], x['base'])             # a base é da família: vai uma vez só
+    for familia, base in familias.items():
+        ficam, fora = aprendizado.recortar(['%s: %s' % (b['topico'], b['texto']) for b in base], pergunta, MAX_BASE_TOTAL)
+        partes.append('BASE DE CONHECIMENTO DA FAMÍLIA %s:\n%s%s' % (familia, '\n'.join(ficam), '\n(tópicos sem ligação com a pergunta foram omitidos)' if fora else ''))
     return '\n\n'.join(partes)

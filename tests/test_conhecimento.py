@@ -20,6 +20,8 @@ RESP = {'ok': True, 'geral': {'prompt': 'P', 'regras': ['R1', '', 'R2'], 'respos
 class Base(unittest.TestCase):
     def setUp(self):
         self.corpos, self.resp, self.cai = [], RESP, False
+        conhecimento._CACHE.clear()
+        p = mock.patch('fontes.time.sleep'); p.start(); self.addCleanup(p.stop)
         for x in (mock.patch.object(fontes._SESS, 'post', self.post), mock.patch.dict(os.environ, {'EXP_CONHECIMENTO_URL': URL, 'EXP_CONHECIMENTO_KEY': 'k'})):
             x.start(); self.addCleanup(x.stop)
         app_mod.app.config['TESTING'] = True
@@ -45,6 +47,15 @@ class TestLer(Base):
         self.assertFalse(d['skus']['X']['encontrado'])
         url, corpo = self.corpos[0]
         self.assertEqual((url, corpo['acao'], corpo['chave'], corpo['skus']), (URL, 'conhecimento_sku', 'k', ['VP4O_5m2', 'X']))   # sem repetir
+
+    def test_ia_reaproveita_a_leitura_e_a_falha_nao_fica_guardada(self):
+        self.cai = True
+        with self.assertRaises(fontes.FonteIndisponivel):
+            conhecimento.ler_guardado(['X'])
+        self.cai = False
+        antes = len(self.corpos)
+        self.assertEqual(conhecimento.ler_guardado(['X']), conhecimento.ler_guardado(['X']))
+        self.assertEqual(len(self.corpos), antes + 1)
 
     def test_nunca_escreve_so_le(self):
         self.ler(['X'])

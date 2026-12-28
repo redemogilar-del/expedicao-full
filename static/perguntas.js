@@ -12,11 +12,19 @@ let PERGUNTAS = [], BUSCA_ATUAL = 0, EXPANDIDA = false;
 const CONHEC = new Map(), CONHEC_ABERTO = new Set(), CONHEC_ESCOLHA = new Map(), CONHEC_LIGADO = $('pLista').dataset.conhecimento === '1';
 const IA_LIGADA = $('pLista').dataset.ia === '1';
 const SUGESTOES = new Map(), PEDINDO = new Set();
+const ORIENTACOES = new Map(), ESCOPOS = new Map(), RASCUNHO_IA = new Map();
 const RASCUNHOS = new Map(), ABERTAS = new Set(), CONFIRMANDO = new Set(), ENVIANDO = new Set(), RETORNOS = new Map();
 
 function mensagem(texto){ const m = $('pMsg'); m.textContent = texto || ''; m.hidden = !texto; }
+const ESPERA_MAX = 100000;   // sem isto, uma conexão que morre no caminho deixa a tela em "Buscando…" para sempre
 async function json(url, corpo){
-  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(corpo)});
+  const corte = new AbortController(), relogio = setTimeout(() => corte.abort(), ESPERA_MAX);
+  try { return await pedir(url, corpo, corte.signal); }
+  catch (e) { throw corte.signal.aborted ? new Error('O servidor não respondeu a tempo. Espere um minuto e tente de novo.') : e instanceof TypeError ? new Error('Sem conexão com o servidor. Confira a internet e tente de novo.') : e; }
+  finally { clearTimeout(relogio); }
+}
+async function pedir(url, corpo, signal){
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(corpo), signal});
   if (r.status === 401) { location.href = '/login'; throw new Error('Sessão expirada'); }
   let d = null; try { d = await r.json(); } catch (e) {}
   if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || ('Erro ' + r.status + '. O servidor pode estar acordando; tente de novo em 1 minuto.'));
@@ -73,20 +81,41 @@ async function carregarPrazos(){
 async function carregar(){
   const pedido = ++BUSCA_ATUAL, dias = $('pDias').value ? Number($('pDias').value) : null, situacao = $('pSituacao').value;
   $('pAtualizar').disabled = true; $('pTotal').textContent = 'Buscando perguntas…'; mensagem('');
-  const res = await Promise.allSettled(CONTAS.map(conta => jsonLeitura('/api/perguntas/listar', {conta, situacao, dias})));
+  const res = await Promise.allSettled(CONTAS.map(conta => jsonLeitura('/api/perguntas/listar', {conta, situacao, dias, detalhes: false})));
   if (pedido !== BUSCA_ATUAL) return;
   const avisos = []; PERGUNTAS = [];
   res.forEach((r, i) => {
     if (r.status === 'rejected') { avisos.push(CONTAS[i] + ': ' + r.reason.message); return; }
     PERGUNTAS.push(...r.value.perguntas);
     if (r.value.incompleto) avisos.push(CONTAS[i] + ': mostrando só as ' + r.value.perguntas.length + ' mais recentes de ' + r.value.total + '. Escolha um período menor.');
-    if (r.value.itens_falharam) avisos.push(CONTAS[i] + ': não consegui ler os dados de alguns anúncios. Clique em Atualizar.');
   });
   RETORNOS.clear(); CONFIRMANDO.clear(); mensagem(avisos.join(' '));
+  const lista = filtradas();
+  if (lista.length && !lista.some(q => ABERTAS.has(q.id))) ABERTAS.add(lista[0].id);   // como no ML: a primeira já vem aberta
   $('pAtualizar').disabled = false; desenhar();
+  completar(pedido, avisos);
 }
-function filtradas(){
-  const conta = $('pConta').value, termo = $('pBusca').value.trim().toLowerCase(), sinal = $('pOrdem').value === 'asc' ? 1 : -1;
+// As perguntas aparecem na hora; foto, título, SKU e apelido chegam em seguida, aos poucos, na ordem da tela.
+const LOTE_DETALHES = 20;
+async function completar(pedido, avisos){
+  const falhou = new Set();
+  await Promise.all(CONTAS.map(async conta => {
+    const minhas = filtradas(true).filter(q => q.conta === conta);
+    for (let i = 0; i < minhas.length && pedido === BUSCA_ATUAL; i += LOTE_DETALHES) {
+      const lote = minhas.slice(i, i + LOTE_DETALHES);
+      try {
+        const d = await jsonLeitura('/api/perguntas/detalhes', {conta, mlbs: [...new Set(lote.map(q => q.mlb).filter(m => /^MLB\d{6,14}$/.test(m)))], compradores: [...new Set(lote.map(q => q.comprador_id).filter(Boolean))]});
+        if (pedido !== BUSCA_ATUAL) return;
+        lote.forEach(q => { q.item = d.itens[q.mlb] || null; q.comprador = d.compradores[q.comprador_id] || ''; q.pronta = true; });
+        if (d.itens_falharam) falhou.add(conta);
+      } catch (e) { falhou.add(conta); lote.forEach(q => { q.pronta = true; }); }
+      if (pedido === BUSCA_ATUAL) desenhar();
+    }
+  }));
+  if (pedido === BUSCA_ATUAL && falhou.size) mensagem([...avisos, [...falhou].join(' e ') + ': não consegui ler os dados de alguns anúncios. Clique em Atualizar.'].join(' '));
+}
+function filtradas(todas){
+  const conta = todas ? '' : $('pConta').value, termo = todas ? '' : $('pBusca').value.trim().toLowerCase(), sinal = $('pOrdem').value === 'asc' ? 1 : -1;
   const lista = PERGUNTAS.filter(q => {
     if (conta && q.conta !== conta) return false;
     if (!termo) return true;
@@ -97,8 +126,12 @@ function filtradas(){
 function desenhar(){
   const lista = filtradas();
   $('pTotal').textContent = lista.length + (lista.length === 1 ? ' pergunta' : ' perguntas');
-  if (!EXPANDIDA && lista.length && !lista.some(q => ABERTAS.has(q.id))) ABERTAS.add(lista[0].id);   // como no ML: a primeira já vem aberta
+  const foco = document.activeElement, campo = foco && foco.dataset ? foco.dataset.campo : '', ini = campo ? foco.selectionStart : 0, fim = campo ? foco.selectionEnd : 0;
   $('pLista').replaceChildren(...lista.map(cartao));
+  if (campo) {   // a tela se redesenha quando algo chega; quem está digitando continua no mesmo ponto
+    const novo = [...$('pLista').querySelectorAll('[data-campo]')].find(e => e.dataset.campo === campo);
+    if (novo && !novo.disabled) { novo.focus({preventScroll: true}); novo.setSelectionRange(ini, fim); }
+  }
   $('pVazio').hidden = lista.length > 0;
   $('pVazio').textContent = PERGUNTAS.length ? 'Nada encontrado com estes filtros.' : ($('pSituacao').value === 'a_responder' ? 'Nenhuma pergunta para responder.' : 'Nenhuma pergunta neste período.');
 }
@@ -108,7 +141,7 @@ function cartao(q){
   const foto = it.thumb ? el('img', {class: 'pg-foto', src: it.thumb, alt: '', loading: 'lazy'}) : el('span', {class: 'pg-foto pg-sem-foto', 'aria-hidden': 'true'}, '?');
   const topo = el('button', {type: 'button', class: 'pg-topo', ariaExpanded: String(aberta), onclick: () => { if (ABERTAS.has(q.id)) ABERTAS.delete(q.id); else ABERTAS.add(q.id); desenhar(); }},
     foto,
-    el('span', {class: 'pg-produto'}, el('small', null, 'SKU ' + (it.sku || '—') + ' · ' + q.mlb), el('span', {class: 'pg-titulo'}, it.titulo || 'Dados do anúncio indisponíveis')),
+    el('span', {class: 'pg-produto'}, el('small', null, 'SKU ' + (it.sku || '—') + ' · ' + q.mlb), el('span', {class: 'pg-titulo'}, it.titulo || (q.pronta ? 'Dados do anúncio indisponíveis' : 'Carregando o anúncio…'))),
     el('span', {class: 'pg-dado'}, it.estoque === null || it.estoque === undefined ? '' : it.estoque + ' unidades'),
     el('b', {class: 'pg-dado'}, brl(it.preco)),
     el('span', {class: 'pg-dado suave'}, it.frete_gratis ? 'Frete grátis' : ''),
@@ -138,6 +171,7 @@ function formulario(q){
   const texto = el('textarea', {class: 'pg-texto', rows: 3, maxLength: MAX, placeholder: 'Você pode enviar apenas 1 resposta. Não inclua dados de contato.', value: RASCUNHOS.get(q.id) || '', disabled: envia, readOnly: confirma, ariaLabel: 'Resposta para a pergunta'});
   const conta = el('span', {class: 'suave pequeno'}, texto.value.length + ' / ' + MAX);
   const botao = el('button', {type: 'button', class: 'primario', disabled: !texto.value.trim() || envia, onclick: () => { CONFIRMANDO.add(q.id); RETORNOS.delete(q.id); desenhar(); }}, 'Responder');
+  texto.dataset.campo = 'r' + q.id;
   texto.oninput = () => { RASCUNHOS.set(q.id, texto.value); conta.textContent = texto.value.length + ' / ' + MAX; botao.disabled = !texto.value.trim(); };
   const acoes = confirma
     ? el('div', {class: 'pg-acoes pg-confirma'}, el('span', null, 'Enviar esta resposta? Depois não dá para enviar outra.'),
@@ -147,10 +181,11 @@ function formulario(q){
   return [texto, ...caixaSugestao(q, texto, envia || confirma), acoes];
 }
 // ---------- resposta sugerida pela IA (só preenche a caixa; quem envia é você) ----------
+const NOMES_ESCOPO = [['sku', 'Este produto (SKU)'], ['familia', 'Toda a família'], ['geral', 'Todos os produtos'], ['agora', 'Só esta resposta (não guardar)']];
 function caixaSugestao(q, texto, travado){
   const s = SUGESTOES.get(q.id), pedindo = PEDINDO.has(q.id);
   const botao = el('button', {type: 'button', class: 'pg-chip', disabled: travado || pedindo || !IA_LIGADA,
-    title: IA_LIGADA ? 'A IA lê o anúncio e escreve um rascunho. Nada é enviado ao Mercado Livre.' : 'A IA ainda não foi ligada: falta a chave EXP_GEMINI_KEY no Render.',
+    title: IA_LIGADA ? 'A IA lê o anúncio, a planilha e o que já aprendeu e escreve um rascunho. Nada é enviado ao Mercado Livre.' : 'A IA ainda não foi ligada: falta a chave EXP_GEMINI_KEY no Render.',
     onclick: () => sugerir(q)}, pedindo ? 'Pensando…' : (s ? '✦ Sugerir de novo' : '✦ Ver resposta sugerida'));
   const caixa = el('div', {class: 'pg-sugestao', role: 'status'}, el('b', {class: 'pg-ia-titulo'}, 'Resposta IA'));
   if (!IA_LIGADA) caixa.append(el('p', {class: 'suave pequeno'}, 'A IA ainda não foi ligada (falta a chave no Render).'));
@@ -158,11 +193,46 @@ function caixaSugestao(q, texto, travado){
   else if (s && s.erro) caixa.append(el('p', {class: 'erro pequeno'}, s.erro));
   else if (s) {
     if (s.resposta) caixa.append(el('p', null, s.resposta), el('small', {class: 'suave'}, 'Rascunho da IA: leia e confira antes de enviar.'));
-    if (s.falta) caixa.append(el('p', {class: 'pg-falta pequeno'}, (s.resposta ? 'Confira: ' : 'A IA não tem esta informação no anúncio. ') + s.falta));
-  } else caixa.append(el('p', {class: 'suave pequeno'}, 'Clique em "Ver resposta sugerida" para a IA escrever um rascunho a partir do anúncio.'));
-  const usar = s && s.resposta && !pedindo ? el('button', {type: 'button', disabled: travado, onclick: () => { RASCUNHOS.set(q.id, s.resposta); SUGESTOES.delete(q.id); desenhar(); }}, 'Usar esta resposta') : null;
+    if (s.falta) caixa.append(el('p', {class: 'pg-falta pequeno'}, (s.resposta ? 'Confira: ' : 'Falta uma informação: ') + s.falta));
+    for (const a of s.avisos || []) caixa.append(el('p', {class: 'pg-falta pequeno'}, a));
+    const usou = [];
+    if (s.orientacoes.length) usou.push(s.orientacoes.length + (s.orientacoes.length === 1 ? ' orientação sua' : ' orientações suas'));
+    if (s.exemplos) usou.push(s.exemplos + (s.exemplos === 1 ? ' resposta parecida' : ' respostas parecidas'));
+    if (s.tokens) usou.push(s.tokens.toLocaleString('pt-BR') + ' tokens');
+    if (usou.length) caixa.append(el('small', {class: 'suave'}, 'Usou ' + usou.join(' · ')));
+  } else caixa.append(el('p', {class: 'suave pequeno'}, 'Clique em "Ver resposta sugerida" para a IA escrever um rascunho.'));
+  const usar = s && s.resposta && !pedindo ? el('button', {type: 'button', disabled: travado, onclick: () => { RASCUNHOS.set(q.id, s.resposta); RASCUNHO_IA.set(q.id, s.resposta); desenhar(); }}, 'Usar esta resposta') : null;
   caixa.append(el('div', {class: 'pg-chips'}, botao, usar));
+  if (s && !pedindo) caixa.append(...caixaOrientar(q, s, travado));
   return [caixa, painelConhecimento(q)];
+}
+// O operador ensina: a IA refaz o rascunho e guarda a orientação na aba "Aprendizado IA" da planilha.
+function caixaOrientar(q, s, travado){
+  const campo = el('textarea', {class: 'pg-texto', rows: 2, maxLength: 600, disabled: travado, value: ORIENTACOES.get(q.id) || '', ariaLabel: 'Orientação para a IA',
+    placeholder: s.falta && !s.resposta ? 'Escreva só a informação que falta. Ex.: acompanha 2 parafusos' : 'O que a IA deve corrigir ou saber? Ex.: esta manta não vem com cola'});
+  campo.dataset.campo = 'o' + q.id;
+  const escopo = el('select', {disabled: travado, ariaLabel: 'Vale para', onchange: () => ESCOPOS.set(q.id, escopo.value)}, ...NOMES_ESCOPO.map(([v, n]) => el('option', {value: v, selected: v === (ESCOPOS.get(q.id) || 'sku')}, n)));
+  const refazer = el('button', {type: 'button', disabled: travado || !campo.value.trim(), onclick: () => sugerir(q, campo.value.trim(), escopo.value, s.resposta || '')}, 'Ensinar e refazer');
+  campo.oninput = () => { ORIENTACOES.set(q.id, campo.value); refazer.disabled = !campo.value.trim(); };
+  const partes = [el('b', {class: 'pg-ia-titulo'}, 'Ensinar a IA'), campo, el('div', {class: 'pg-chips'}, el('label', {class: 'inline-campo'}, 'Vale para', escopo), refazer)];
+  if (s.guardada) partes.push(el('p', {class: 'pequeno pg-guardada'}, '✓ Orientação guardada (' + s.guardada.escopo + '). A IA vai usar nas próximas perguntas.'));
+  if (s.orientacoes && s.orientacoes.length) partes.push(el('details', {class: 'pequeno'}, el('summary', null, 'O que a IA já aprendeu para este produto (' + s.orientacoes.length + ')'),
+    ...s.orientacoes.map(o => el('p', {class: 'pg-aprendida'}, el('span', null, '[' + o.escopo + '] ' + o.texto), el('button', {type: 'button', class: 'pg-chip', onclick: ev => esquecer(q, s, o, ev.target)}, 'Esquecer')))));
+  return partes;
+}
+async function esquecer(q, s, o, botao){
+  botao.disabled = true; botao.textContent = 'Esquecendo…';
+  try { await json('/api/perguntas/esquecer', {id: o.id}); s.orientacoes = s.orientacoes.filter(x => x.id !== o.id); if (s.guardada && s.guardada.id === o.id) s.guardada = null; }
+  catch (e) { mensagem(e.message); }
+  desenhar(); carregarPlacar();
+}
+async function carregarPlacar(){
+  if (!IA_LIGADA) return;
+  try {
+    const d = await jsonLeitura('/api/perguntas/aprendizado', {});
+    $('pPlacar').textContent = 'Memória da IA: ' + d.orientacoes + (d.orientacoes === 1 ? ' orientação guardada' : ' orientações guardadas')
+      + (d.rascunhos_usados ? '. Dos últimos ' + d.rascunhos_usados + ' rascunhos usados, ' + d.sem_mudanca + ' foram enviados sem mudança.' : '.');
+  } catch (e) { $('pPlacar').textContent = e.message; }
 }
 // ---------- dados do SKU na planilha de conhecimento (só leitura: para mudar, edite a planilha) ----------
 async function carregarConhecimento(skus){
@@ -199,11 +269,15 @@ function painelConhecimento(q){
   c.append(el('p', {class: 'suave pequeno'}, 'Para mudar estas informações, edite a planilha. O site não altera nada nela.'));
   return c;
 }
-async function sugerir(q){
+async function sugerir(q, orientacao, escopo, anterior){
   if (PEDINDO.has(q.id)) return;
+  const antes = SUGESTOES.get(q.id);
   PEDINDO.add(q.id); SUGESTOES.delete(q.id); desenhar();
-  try { SUGESTOES.set(q.id, await json('/api/perguntas/sugerir', {conta: q.conta, pergunta: q.id})); }
-  catch (e) { SUGESTOES.set(q.id, {erro: e.message}); }
+  try {
+    const s = await json('/api/perguntas/sugerir', {conta: q.conta, pergunta: q.id, orientacao: orientacao || '', escopo: escopo || 'sku', anterior: anterior || ''});
+    SUGESTOES.set(q.id, s);
+    if (orientacao) { ORIENTACOES.delete(q.id); if (s.guardada) carregarPlacar(); }
+  } catch (e) { SUGESTOES.set(q.id, {erro: e.message, orientacoes: (antes && antes.orientacoes) || [], resposta: '', falta: ''}); }
   PEDINDO.delete(q.id); desenhar();
 }
 async function enviar(q){
@@ -213,11 +287,18 @@ async function enviar(q){
     const r = await json('/api/perguntas/responder', {conta: q.conta, pergunta: q.id, texto: RASCUNHOS.get(q.id) || '', confirmacao: CONFIRMACAO});
     RETORNOS.set(q.id, r);
     if (r.resposta) { q.resposta = r.resposta; q.situacao = 'ANSWERED'; }
-    if (r.status === 'OK') RASCUNHOS.delete(q.id);
+    if (r.status === 'OK') { RASCUNHOS.delete(q.id); SUGESTOES.delete(q.id); aprender(q, r); }
   } catch (e) {
     RETORNOS.set(q.id, {status: 'ERRO', mensagem: e.message + ' Atualize a lista antes de tentar de novo, para não responder duas vezes.'});
   }
   ENVIANDO.delete(q.id); CONFIRMANDO.delete(q.id); desenhar();
+}
+// Depois do envio confirmado: a resposta vira experiência para as próximas perguntas. Se falhar, o envio continua valendo.
+async function aprender(q, retorno){
+  if (!IA_LIGADA) return;
+  try { await json('/api/perguntas/aprender', {conta: q.conta, pergunta: q.id, rascunho: RASCUNHO_IA.get(q.id) || ''}); retorno.mensagem += ' A IA guardou esta resposta como exemplo.'; carregarPlacar(); }
+  catch (e) { retorno.mensagem += ' (A IA não guardou esta resposta como exemplo: ' + e.message + ')'; }
+  RASCUNHO_IA.delete(q.id); desenhar();
 }
 function visao(expandida){
   EXPANDIDA = expandida; $('pExpandida').classList.toggle('on', expandida); $('pColapsada').classList.toggle('on', !expandida); desenhar();
@@ -230,4 +311,4 @@ $('pSituacao').onchange = carregar;
 $('pConta').onchange = desenhar;
 $('pOrdem').onchange = desenhar;
 $('pBusca').oninput = desenhar;
-carregarPrazos(); carregar();
+carregarPrazos(); carregar(); carregarPlacar();

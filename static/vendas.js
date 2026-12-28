@@ -91,7 +91,7 @@ async function buscar(){
     if (enviar) PERIODO = (DIRETO ? (FILTRO.prazo === 'proximos' ? 'Próximos dias' : FILTRO.prazo === 'hoje' ? 'Envios de hoje' : 'Atrasadas') + ' (' : 'A enviar hoje (pedidos de ') + PERIODO + ')';
     progresso('Calculando o lucro…', 95);
     await recalcular();
-    aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
+    LOJA = ''; aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
     if (!LINHAS.some(r => r.grupo !== 'full' && r.grupo === 'a_enviar')) sub = 'todos';
     ETQ = {}; ETQ_VISTOS = new Set(); ETQ_ERRO = '';
     $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas(); iniciarDivididas();
@@ -124,7 +124,9 @@ function recalcularDepois(){
 for (const id of ['vImposto', 'vMargem']) $(id).oninput = recalcularDepois;
 
 // ---------- escopo da tela ----------
-const daAba = r => aba === 'full' ? r.grupo === 'full' : r.grupo !== 'full';
+let LOJA = '';                       // '' = todas as lojas da busca
+const daLoja = r => !LOJA || r.conta === LOJA;
+const daAba = r => daLoja(r) && (aba === 'full' ? r.grupo === 'full' : r.grupo !== 'full');
 const noSub = r => aba === 'full' || sub === 'todos' || r.grupo === sub;
 const podeMarcar = r => r.grupo === 'a_enviar';
 const chaveInfo = r => [r.conta, r.mlb, r.custo_unit, r.meta, r.imposto_pct].join('|');
@@ -290,6 +292,21 @@ function resumoEnvio(){
   const semPrazo = DIRETO ? new Set(LINHAS.filter(r => !r.limite_envio).map(r => r.conta + '|' + r.pedido)).size : 0;
   p.textContent = (DIRETO ? NOME_LISTA[FILTRO.prazo] + '. ' : '') + pedidos.size + ' pedido(s) esperando envio, por situação no Mercado Livre: ' + [...por].sort((a, b) => b[1].size - a[1].size).map(([k, v]) => k + ' ' + v.size).join(' · ') + '. (Um pedido com vários produtos aparece em várias linhas abaixo.)' + semDados + (semPrazo ? ' ' + semPrazo + ' pedido(s) sem prazo informado pelo Mercado Livre (por exemplo, entrega a combinar) entram nas duas listas: confira no Mercado Livre.' : '');
 }
+// filtro por loja da lista já carregada; escolher uma loja desmarca as vendas das outras (nenhuma ação pega venda que não está à vista)
+function escolherLoja(conta){
+  LOJA = conta;
+  const fora = conta ? LINHAS.filter(r => SEL.has(r._i) && !daLoja(r)) : [];
+  fora.forEach(r => SEL.delete(r._i));
+  for (const id of ['vPainelEtq', 'vPainelPreco', 'vPainelSku', 'vPainelPausar']) $(id).hidden = true;
+  mensagem(fora.length ? 'Mostrando só ' + conta + '. ' + fora.length + ' venda(s) marcada(s) de outra loja foram desmarcadas.' : '', 'ok');
+  desenhar();
+}
+function desenharLojas(){
+  const lb = $('vLojas'), contas = [...new Set(LINHAS.map(r => r.conta))].sort();
+  lb.hidden = contas.length < 2; if (lb.hidden) { lb.replaceChildren(); return; }
+  lb.replaceChildren(el('span', {class: 'mlbs'}, 'Loja: '), ...['', ...contas].map(c => el('button', {type: 'button', class: LOJA === c ? 'on' : '', onclick: () => escolherLoja(c)},
+    (c === 'SHOPEE' ? 'Shopee' : c || 'Todas') + ' (' + LINHAS.filter(r => !c || r.conta === c).length + ')')));
+}
 function desenhar(){
   resumoEnvio();
   const esc = LINHAS.filter(r => daAba(r) && noSub(r)), c = {prejuizo: 0, abaixo: 0, dentro: 0, sem_dados: 0}; let prej = 0, deixou = 0;
@@ -303,12 +320,13 @@ function desenhar(){
     el('div', {class:'card'}, el('b', {}, num(c.sem_dados)), el('span', {}, 'sem dados (digite o custo ou a margem na linha)'))];
   if (SEL.size) cartoes.push(el('div', {class:'card risco'}, el('b', {}, num(SEL.size)), el('span', {}, 'vendas marcadas')));
   $('vCartoes').replaceChildren(...cartoes);
-  const ab = $('vAbas'); ab.replaceChildren();
-  for (const [k, nome, n] of [['mogilar', 'Vendas Mogilar (não Full)', LINHAS.filter(r => r.grupo !== 'full').length], ['full', 'Vendas Full', LINHAS.filter(r => r.grupo === 'full').length]])
+  desenharLojas();
+  const daqui = LINHAS.filter(daLoja), ab = $('vAbas'); ab.replaceChildren();
+  for (const [k, nome, n] of [['mogilar', 'Vendas Mogilar (não Full)', daqui.filter(r => r.grupo !== 'full').length], ['full', 'Vendas Full', daqui.filter(r => r.grupo === 'full').length]])
     ab.append(el('button', {class: k === aba ? 'on' : '', onclick: () => { aba = k; CLASSES.clear(); UPF.clear(); desenhar(); }}, nome + ' (' + n + ')'));
   const gb = $('vGrupos'); gb.replaceChildren(); gb.hidden = aba === 'full';
   if (aba !== 'full') for (const [k, nome] of [['a_enviar', 'A enviar'], ['enviado', 'Já enviados'], ['todos', 'Todas']])
-    gb.append(el('button', {class: k === sub ? 'on' : '', onclick: () => { sub = k; desenhar(); }}, nome + ' (' + (k === 'todos' ? LINHAS.filter(r => r.grupo !== 'full').length : LINHAS.filter(r => r.grupo === k).length) + ')'));
+    gb.append(el('button', {class: k === sub ? 'on' : '', onclick: () => { sub = k; desenhar(); }}, nome + ' (' + (k === 'todos' ? daqui.filter(r => r.grupo !== 'full').length : daqui.filter(r => r.grupo === k).length) + ')'));
   const cb = $('vClasses'); cb.replaceChildren();
   const alterna = (conj, ...ks) => { const todos = ks.every(k => conj.has(k)); for (const k of ks) { if (todos) conj.delete(k); else conj.add(k); } desenhar(); };
   cb.append(el('button', {class: !CLASSES.size ? 'on' : '', onclick: () => { CLASSES.clear(); desenhar(); }}, 'Todas (' + esc.length + ')'));
@@ -344,7 +362,7 @@ function desenhar(){
     if (sem) partes.push(sem + ' sem custo/imposto ou dentro da margem');
     $('vPrecoDica').textContent = m.length && !sel.length ? 'Nenhuma marcada pode ter o preço atualizado: ' + partes.join('; ') + '.' : (partes.length ? 'Fora da atualização de preço: ' + partes.join('; ') + '.' : '');
   }
-  const negs = LINHAS.filter(r => r.classe === 'prejuizo' || r.classe === 'abaixo').length; $('vBaixarNeg').disabled = !negs; $('vBaixarNeg').textContent = 'Baixar Excel dos prejuízos e abaixo da margem (' + negs + ')';
+  const negs = daqui.filter(r => r.classe === 'prejuizo' || r.classe === 'abaixo').length; $('vBaixarNeg').disabled = !negs; $('vBaixarNeg').textContent = 'Baixar Excel dos prejuízos e abaixo da margem (' + negs + ')'; $('vBaixarDia').textContent = 'Baixar todas as vendas' + (LOJA ? ' da ' + LOJA : '') + ' (Excel)';
   resumoManual();
   desenharDivididas();
   buscarPrecos();
@@ -775,7 +793,7 @@ $('vPausarOk').onclick = async () => {
 
 // ---------- relatórios ----------
 const corpoRelatorio = tipo => ({tipo, dia: DIA, periodo: PERIODO, parametros: parametros(),
-  linhas: LINHAS.filter(r => tipo !== 'selecionadas' || SEL.has(r._i)).map(r => ({conta: r.conta, pedido: r.pedido, data: r.data, mlb: r.mlb, sku: r.sku, titulo: r.titulo, grupo: r.grupo, logistica: r.logistica, status_envio: r.status_envio, substatus: r.substatus, status_rotulo: r.status_rotulo, obs: r.obs,
+  linhas: LINHAS.filter(r => daLoja(r) && (tipo !== 'selecionadas' || SEL.has(r._i))).map(r => ({conta: r.conta, pedido: r.pedido, data: r.data, mlb: r.mlb, sku: r.sku, titulo: r.titulo, grupo: r.grupo, logistica: r.logistica, status_envio: r.status_envio, substatus: r.substatus, status_rotulo: r.status_rotulo, obs: r.obs,
     meta_origem: r.meta_origem, quantidade: r.quantidade, venda: r.venda, tarifa: r.tarifa, frete: r.frete, custo_unit: r.custo_unit, meta: r.meta, nao_enviar: SEL.has(r._i) && podeMarcar(r)}))});
 async function baixar(tipo, botao){
   botao.disabled = true;

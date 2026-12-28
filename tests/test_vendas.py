@@ -221,6 +221,32 @@ class TestFontesVendas(unittest.TestCase):
         self.assertIn('ainda não está atrasada', fora('2026-12-30', 'printed'))
         self.assertIn('fora da etapa', fora('2026-12-27', etapa='etiqueta'))
 
+    def test_prazo_vem_do_lead_time_quando_o_envio_nao_traz(self):
+        peds = [self.ped(i, [self.oi('MLB100000%d' % i, 1, 50.0, 8.0)], envio=i) for i in (1, 2, 3, 4)]
+        prazos, lidos = {1: '2026-12-26', 2: '2026-12-30'}, []
+        def ml(tk, caminho, params=None):
+            if caminho == '/orders/search': return {'results': peds, 'paging': {'total': 4}}
+            p = caminho.split('/')
+            if p[1] == 'shipments':
+                i = int(p[2])
+                if caminho.endswith('/lead_time'):
+                    lidos.append(i)
+                    if i not in prazos: raise RuntimeError('HTTP 404')
+                    return {'estimated_handling_limit': {'date': prazos[i] + 'T00:00:00.000-03:00'}}
+                if caminho.endswith('/costs'): return {'senders': [{'user_id': 99, 'cost': 10.0}]}
+                return {'status': {3: 'pending', 4: 'shipped'}.get(i, 'ready_to_ship'), 'substatus': 'buffered' if i == 3 else 'invoice_pending', 'logistic_type': 'xd_drop_off'}
+            raise RuntimeError('rota inesperada ' + caminho)
+        def rodar(**kw):
+            with mock.patch.object(fontes, 'token', lambda c: 't'), mock.patch.object(fontes, '_vendedor', lambda c, t: '99'), mock.patch.object(fontes, '_ml', ml):
+                return fontes.pedidos_financeiros('ML19', '2026-12-01', '2026-12-28', somente_a_enviar=True, **kw)['itens']
+        self.assertEqual([i['pedido'] for i in rodar(atraso_antes='2026-12-28')], ['1'])
+        self.assertNotIn(4, lidos)                                                     # já enviado: nem pergunta o prazo
+        self.assertEqual([i['pedido'] for i in rodar(vence_ate='2026-12-28')], ['1'])
+        prox = rodar(vence_apos='2026-12-28')
+        self.assertEqual([i['pedido'] for i in prox], ['2', '3'])                     # aguardando liberação fica em "Próximos dias"
+        self.assertEqual(prox[1]['status_rotulo'], 'Aguardando o ML liberar a etiqueta')
+        self.assertIn('enviar até 30/12', prox[0]['status_rotulo'])
+
     def test_pedido_sem_envio_na_busca_acha_no_pedido_completo_e_traz_preco_do_anuncio(self):
         ped = self.ped(1, [self.oi('MLB1000001', 1, 50.0, 8.0)], envio=None)
         ped['shipping'] = {}

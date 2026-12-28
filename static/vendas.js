@@ -462,44 +462,49 @@ async function marcarEtiqueta(situacao){
 $('vEtqGerada').onclick = () => marcarEtiqueta('GERADA');
 $('vEtqCancelada').onclick = () => marcarEtiqueta('CANCELADA');
 
-// ---------- etiqueta 40 x 40 mm para impressora térmica Zebra (ZPL) ----------
+// ---------- etiqueta 60 x 40 mm para impressora térmica Zebra (ZPL) ----------
 const MAX_ITENS_ETQ = 6, FATOR_LARG = 0.55;     // largura de um caractere ≈ 0,55 × altura (a fonte da Zebra é estreita; o cálculo é conservador para o SKU nunca passar da borda)
 function quebraSku(t){
   const meio = Math.floor(t.length / 2); let melhor = meio;
   for (let d = 0; d < Math.min(6, meio); d++) for (const p of [meio - d, meio + d]) if (p > 0 && p < t.length && /[_\- .]/.test(t[p - 1])) return [t.slice(0, p), t.slice(p)];
   return [t.slice(0, melhor), t.slice(melhor)];
 }
-function layoutEtiqueta(itens, dpi){
-  const dpmm = dpi / 25.4, W = Math.round(40 * dpmm), m = Math.round(2 * dpmm), n = itens.length, uso = W - 2 * m, ops = [];
+function quebraEm3(t){                           // 3 pedaços parecidos, cortando de preferência no _ - espaço ou ponto
+  const [a, resto] = (() => { const alvo = Math.round(t.length / 3); for (let d = 0; d < 6; d++) for (const p of [alvo - d, alvo + d]) if (p > 0 && p < t.length && /[_\- .]/.test(t[p - 1])) return [t.slice(0, p), t.slice(p)]; return [t.slice(0, alvo), t.slice(alvo)]; })();
+  return [a, ...quebraSku(resto)];
+}
+function layoutEtiqueta(itens, dpi){             // 60 mm de largura × 40 mm de altura (era 40 × 40 até 28/12/2026)
+  const dpmm = dpi / 25.4, W = Math.round(60 * dpmm), H = Math.round(40 * dpmm), m = Math.round(2 * dpmm), n = itens.length, usoW = W - 2 * m, usoH = H - 2 * m, ops = [];
   const ajusta = (txt, larg, hMax) => {            // maior altura de letra em que o SKU cabe em 1 linha; se ficar pequeno, tenta 2 linhas
     const h1 = Math.min(hMax, larg / (txt.length * FATOR_LARG));
     if (h1 >= hMax * 0.5 || txt.length <= 6) return {partes: [txt], h: Math.max(10, h1)};
-    const duas = quebraSku(txt), h2 = Math.min(hMax / 2 * 0.95, larg / (Math.max(duas[0].length, duas[1].length) * FATOR_LARG));
-    return h2 > h1 ? {partes: duas, h: Math.max(10, h2)} : {partes: [txt], h: Math.max(10, h1)};
+    let melhor = {partes: [txt], h: h1};             // 2 ou 3 linhas, a que deixar a letra maior (SKU comprido ficava miúdo)
+    for (const partes of [quebraSku(txt), quebraEm3(txt)]) {
+      const h = Math.min(hMax / partes.length * 0.95, larg / (Math.max(...partes.map(p => p.length)) * FATOR_LARG));
+      if (h > melhor.h * 1.05) melhor = {partes, h};
+    }
+    return {partes: melhor.partes, h: Math.max(10, melhor.h)};
   };
   const limpa = t => String(t);                    // vai como imagem: qualquer caractere pode aparecer
-  if (n === 1) {                                    // um produto: SKU em cima (1 ou 2 linhas, largura toda) e a quantidade enorme embaixo
-    const it = itens[0], hSku = uso * 0.5, a = ajusta(limpa(it.sku), uso, hSku), qt = 'x' + it.qtd, hq = uso * 0.42;
-    a.partes.forEach((t, k) => ops.push({t: 'texto', txt: t, x: m, y: m + (hSku - a.h * a.partes.length) / 2 + k * a.h, h: a.h, w: a.h * 0.5, larg: uso}));
-    ops.push({t: 'qtd', txt: qt, x: m, y: m + uso * 0.56, h: hq, w: hq * 0.5, larg: uso, alinha: 'C'});
-  } else {
-    const bh = uso / n;
-    itens.forEach((it, i) => {
-      const y0 = m + i * bh, qt = 'x' + it.qtd;
-      let hq = bh * 0.82; while (qt.length * hq * FATOR_LARG > uso * 0.32) hq *= 0.92;
-      const qW = Math.ceil(qt.length * hq * FATOR_LARG), disp = uso - qW - m, a = ajusta(limpa(it.sku), disp, bh * 0.82);
-      a.partes.forEach((t, k) => ops.push({t: 'texto', txt: t, x: m, y: y0 + (bh - a.h * a.partes.length) / 2 + k * a.h, h: a.h, w: a.h * 0.5, larg: disp}));
-      ops.push({t: 'qtd', txt: qt, x: W - m - qW, y: y0 + (bh - hq) / 2, h: hq, w: hq * 0.5, larg: qW, alinha: 'R'});
-      if (i > 0) ops.push({t: 'linha', x: m, y: y0, larg: uso});
-    });
+  const linhaProduto = (it, y0, bh, maxQ, fq) => {     // SKU à esquerda (1 ou 2 linhas) e a quantidade grande à direita
+    const qt = 'x' + it.qtd;
+    let hq = bh * fq; while (qt.length * hq * FATOR_LARG > usoW * maxQ) hq *= 0.92;
+    const qW = Math.ceil(qt.length * hq * FATOR_LARG), disp = usoW - qW - m, a = ajusta(limpa(it.sku), disp, bh * 0.82);
+    a.partes.forEach((t, k) => ops.push({t: 'texto', txt: t, x: m, y: y0 + (bh - a.h * a.partes.length) / 2 + k * a.h, h: a.h, w: a.h * 0.5, larg: disp}));
+    ops.push({t: 'qtd', txt: qt, x: W - m - qW, y: y0 + (bh - hq) / 2, h: hq, w: hq * 0.5, larg: qW, alinha: 'R'});
+  };
+  if (n === 1) linhaProduto(itens[0], m, usoH, 0.3, 0.6);
+  else {
+    const bh = usoH / n;
+    itens.forEach((it, i) => { linhaProduto(it, m + i * bh, bh, 0.26, 0.82); if (i > 0) ops.push({t: 'linha', x: m, y: m + i * bh, larg: usoW}); });
   }
-  return {W, ops: ops.map(o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v])))};
+  return {W, H, ops: ops.map(o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v])))};
 }
 // A etiqueta é desenhada no navegador (1 ponto da tela = 1 ponto da Zebra) e vai para a impressora como IMAGEM (^GFA).
 // Assim sai exatamente o que aparece na prévia, com qualquer caractere (acentos, Ç, símbolos): a fonte da Zebra não tem todos e simplesmente pulava os que não conhecia.
 function canvasEtiqueta(itens, dpi){
-  const {W, ops} = layoutEtiqueta(itens, dpi), c = el('canvas', {width: W, height: W, class: 'etq-prev'}), x = c.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, W, W); x.fillStyle = '#000'; x.textBaseline = 'top';
+  const {W, H, ops} = layoutEtiqueta(itens, dpi), c = el('canvas', {width: W, height: H, class: 'etq-prev'}), x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.fillStyle = '#000'; x.textBaseline = 'top';
   for (const o of ops) {
     if (o.t === 'linha') x.fillRect(o.x, o.y, o.larg, 2);
     else { x.font = 'bold ' + o.h + 'px Arial Narrow, Arial'; const ali = o.t === 'qtd' ? (o.alinha || 'R') : 'L'; x.textAlign = ali === 'R' ? 'right' : (ali === 'C' ? 'center' : 'left'); x.fillText(o.txt, ali === 'R' ? o.x + o.larg : (ali === 'C' ? o.x + o.larg / 2 : o.x), o.y, o.larg); }
@@ -538,7 +543,7 @@ function desenharEtiquetas(){
   const dpi = Number($('vEtqDpi').value), etqs = etiquetasDosMarcados();
   const telas = etqs.map(e => canvasEtiqueta(e, dpi));
   ZPL_ATUAL = telas.map(zplDoCanvas).join('');
-  $('vEtqRes').textContent = etqs.length + ' etiqueta(s) de 40 × 40 mm para ' + SEL.size + ' venda(s) marcada(s).' + (etqs.some(e => e.length > 1) ? ' Vendas com mais de um produto saem numa etiqueta só, com o tamanho adaptado.' : '');
+  $('vEtqRes').textContent = etqs.length + ' etiqueta(s) de 60 × 40 mm para ' + SEL.size + ' venda(s) marcada(s).' + (etqs.some(e => e.length > 1) ? ' Vendas com mais de um produto saem numa etiqueta só, com o tamanho adaptado.' : '');
   $('vEtqPrev').replaceChildren(...telas);
 }
 const minimizarEtq = min => { $('vEtqCorpo').hidden = min; $('vEtqMin').textContent = min ? 'Mostrar' : 'Minimizar'; $('vEtqMin').title = min ? 'Mostrar as etiquetas de novo' : 'Esconder as etiquetas sem perder o que foi gerado'; };
@@ -548,7 +553,7 @@ $('vEtqGerar').onclick = () => { if (!SEL.size) return; $('vPainelEtq').hidden =
 $('vEtqDpi').onchange = desenharEtiquetas;
 $('vEtqFechar').onclick = () => { $('vPainelEtq').hidden = true; };
 $('vEtqBaixar').onclick = () => {
-  const a = el('a', {href: URL.createObjectURL(new Blob([ZPL_ATUAL], {type: 'text/plain'})), download: 'etiquetas-40x40-' + dataIso(new Date()) + '.zpl'});
+  const a = el('a', {href: URL.createObjectURL(new Blob([ZPL_ATUAL], {type: 'text/plain'})), download: 'etiquetas-60x40-' + dataIso(new Date()) + '.zpl'});
   document.body.append(a); a.click(); a.remove();
 };
 $('vEtqCopiar').onclick = async () => { try { await navigator.clipboard.writeText(ZPL_ATUAL); mensagem('Código ZPL copiado. Cole no programa da Zebra ou no visualizador de ZPL.', 'ok'); } catch (e) { mensagem('Não consegui copiar. Use “Baixar arquivo .zpl”.', 'erro'); } };

@@ -209,6 +209,18 @@ class TestFontesVendas(unittest.TestCase):
         self.assertEqual(sorted(i['pedido'] for i in rodar(expira_ate=antes + timedelta(hours=2))), ['1', '2', '4'])   # limite 01:00 do dia 04: 1 e 2 entram; 3 (09/11) não
         it = rodar(etapa='etiqueta')[0]; self.assertEqual(it['limite_dt'][:19], '2026-11-03T23:59:59'); self.assertIn('enviar até 03/11 23:59', it['status_rotulo'])      # prazo com hora, para o filtro "expira em X horas"
 
+    def test_atrasadas_so_prazo_de_dias_anteriores(self):
+        """"Atrasadas. Enviar": conta só o dia do prazo (atrasa no dia seguinte), vale também para etiqueta impressa; sem prazo conhecido fica."""
+        def fora(limite, sub='invoice_pending', **kw):
+            s = {'status_envio': 'ready_to_ship', 'substatus': sub, 'logistica': 'xd_drop_off', 'limite': limite, 'limite_dt': limite and limite + 'T10:00:00.000-03:00'}
+            return fontes._motivo_fora(s, atraso_antes='2026-12-28', **kw)
+        self.assertEqual(fora('2026-12-27'), '')
+        self.assertEqual(fora('2026-12-27', 'printed'), '')
+        self.assertEqual(fora(''), '')
+        self.assertIn('ainda não está atrasada', fora('2026-12-28'))
+        self.assertIn('ainda não está atrasada', fora('2026-12-30', 'printed'))
+        self.assertIn('fora da etapa', fora('2026-12-27', etapa='etiqueta'))
+
     def test_pedido_sem_envio_na_busca_acha_no_pedido_completo_e_traz_preco_do_anuncio(self):
         ped = self.ped(1, [self.oi('MLB1000001', 1, 50.0, 8.0)], envio=None)
         ped['shipping'] = {}
@@ -319,6 +331,26 @@ class TestEndpointsVendas(unittest.TestCase):
         for ruim in ({'conta': 'XX', 'de': '2026-10-29', 'ate': '2026-10-29'}, {'conta': 'ML19', 'de': 'hoje', 'ate': '2026-10-29'}, {'conta': 'ML19', 'de': '2026-10-30', 'ate': '2026-10-29'},
                      {'conta': 'ML19', 'de': '2026-01-01', 'ate': '2026-10-29'}, {'conta': 'ML19', 'de': '2026-10-29', 'ate': '2026-10-29', 'offset': -1}):
             self.assertEqual(self.c.post('/api/vendas/pedidos', json=ruim).status_code, 400)
+
+    def test_tela_vendas_mercado_livre(self):
+        ml, dia = self.c.get('/vendas-ml').get_data(as_text=True), self.c.get('/vendas').get_data(as_text=True)
+        self.assertIn('id="vAtrasadas"', ml); self.assertIn('id="vProximos"', ml); self.assertIn('data-direto="1"', ml)
+        self.assertNotIn('value="SHOPEE"', ml); self.assertNotIn('id="vEnviar"', ml)
+        self.assertIn('id="vEnviar"', dia); self.assertIn('data-direto=""', dia); self.assertNotIn('id="vAtrasadas"', dia)
+        for html in (ml, dia):
+            self.assertIn('id="vEtqGerar40"', html); self.assertIn('href="/vendas-ml"', html)
+
+    def test_pedidos_atrasadas(self):
+        visto = {}
+        def falso(*a, **k):
+            visto.update(k); return {'itens': [], 'total': 0, 'proximo': 0, 'concluido': True}
+        base = {'de': '2026-12-01', 'ate': '2026-12-28', 'somente_a_enviar': True, 'prazo': 'atrasadas'}
+        with mock.patch.object(fontes, 'pedidos_financeiros', falso):
+            self.assertEqual(self.c.post('/api/vendas/pedidos', json=dict(base, conta='ML44')).status_code, 200)
+            self.assertRegex(visto['atraso_antes'], r'^\d{4}-\d{2}-\d{2}$'); self.assertIsNone(visto['vence_ate']); self.assertIsNone(visto['vence_apos'])
+            self.c.post('/api/vendas/pedidos', json=dict(base, conta='ML44', prazo='proximos'))
+            self.assertIsNone(visto['atraso_antes']); self.assertTrue(visto['vence_apos'])
+        self.assertEqual(self.c.post('/api/vendas/pedidos', json=dict(base, conta='SHOPEE')).status_code, 400)
 
     def test_calcular(self):
         raw = [{'conta': 'ML19', 'sku': 'A', 'quantidade': 2, 'venda': 100, 'tarifa': 15, 'frete': 10, 'grupo': 'a_enviar'}]

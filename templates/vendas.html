@@ -1,8 +1,13 @@
 {% extends "base.html" %}
-{% block titulo %}Vendas do dia — Expedição Mogilar{% endblock %}
+{% block titulo %}{{ 'Vendas Mercado Livre' if direto else 'Vendas do dia' }} — Expedição Mogilar{% endblock %}
 {% block corpo %}
+{% if direto %}
+<h1>Vendas Mercado Livre</h1>
+<p class="suave">Puxa as vendas direto do Mercado Livre (ML19 e ML44), sem passar pelo UpSeller. Mostra quais estão <b>dentro</b> ou <b>fora</b> da margem, deixa atualizar o preço e imprime a etiqueta de produção 60×40 ou 40×40. Nada é alterado no Mercado Livre sem você marcar e confirmar.</p>
+{% else %}
 <h1>Vendas do dia</h1>
 <p class="suave">Puxa as vendas do Mercado Livre (ML19 e ML44) e da Shopee, calcula o lucro de cada uma e mostra quais estão <b>dentro</b> ou <b>fora</b> da margem. Você marca o que <b>não deve ser enviado</b> e baixa a lista. Nada é alterado no Mercado Livre sem você marcar e confirmar.</p>
+{% endif %}
 
 <section class="cartao">
   <div class="regras">
@@ -12,6 +17,19 @@
   <p class="suave pequeno">Lucro = o que sobrou da venda (valor − tarifa do ML − frete) − imposto − custo. Margem = lucro ÷ custo. O imposto vem da aba TaxasML da planilha (por CNPJ/conta, Full ou normal), lido de novo a cada busca; se você digitar um valor aqui, ele vale para tudo. A margem mínima de cada produto vem da planilha (aba MargensML); a padrão só vale para quem não tem margem lá. Mudar imposto ou margem recalcula na hora.</p>
 </section>
 
+{% if direto %}
+<section class="cartao" id="vEnviarCaixa">
+  <h2>Buscar vendas no Mercado Livre</h2>
+  <p class="suave pequeno">Os mesmos grupos da tela Vendas do Mercado Livre, fora o Full, inclusive as que ainda estão sem nota fiscal. Depois da busca o lucro e a margem já saem calculados.</p>
+  <div class="regras">
+    <label>Loja<select id="vEConta"><option value="AMBAS" selected>As duas (ML19 e ML44)</option><option value="ML19">ML19 (VEDAPRO)</option><option value="ML44">ML44 (MOGICOR)</option></select></label>
+    <label>Etapa do envio<select id="vEtapa"><option value="todos" selected>Todas que ainda não foram enviadas</option><option value="nf">Só as que faltam emitir a nota fiscal</option><option value="etiqueta">Só etiqueta do Mercado Livre liberada, ainda não impressa</option><option value="impressa">Só etiqueta do Mercado Livre já impressa</option></select></label>
+  </div>
+  <input type="hidden" id="vPrazo" value=""><input type="hidden" id="vEExpira" value="">
+  <div class="acoes"><button class="primario" id="vAtrasadas" data-busca>Envios de hoje: Atrasadas. Enviar</button><button class="primario" id="vProximos" data-busca>Próximos dias</button></div>
+  <label class="inline-campo"><input type="checkbox" id="vComHoje"> No botão de hoje, trazer também as que vencem hoje e ainda não atrasaram</label>
+</section>
+{% else %}
 <section class="cartao" id="vEnviarCaixa">
   <h2>A enviar hoje (como no UpSeller)</h2>
   <p class="suave pequeno">Traz os pedidos <b>pagos que ainda não foram enviados</b> (fora o Full), de qualquer dia, separados pelo prazo de despacho como o Mercado Livre faz em "Envios de hoje" e "Próximos dias" ("hoje" inclui os atrasados), e calcula o lucro do mesmo jeito. As etapas do UpSeller são do próprio UpSeller; aqui uso as do Mercado Livre, que são parecidas. Usa o imposto e a margem padrão do quadro de cima.</p>
@@ -21,8 +39,9 @@
     <label>Prazo de envio (como o Modo Rápido do UpSeller)<select id="vEExpira"><option value="" selected>todos</option><option value="0">só os já vencidos</option><option value="2">expira em até 2 horas</option><option value="4">expira em até 4 horas</option><option value="6">expira em até 6 horas</option><option value="8">expira em até 8 horas</option><option value="12">expira em até 12 horas</option><option value="16">expira em até 16 horas</option><option value="24">expira em até 24 horas</option></select></label>
     <label>Etapa do envio<select id="vEtapa"><option value="todos" selected>Todos que ainda não foram enviados (emitir NF, etiqueta, prontos e aguardando — como o Modo Rápido do UpSeller)</option><option value="prontos_aguardando">Prontos + aguardando liberação (como o Modo Rápido do UpSeller)</option><option value="prontos">Só prontos para enviar: etiqueta liberada ou já impressa, ainda não bipada na coleta</option><option value="aguardando">Só os aguardando liberação (“Para Reservar” do UpSeller, o Mercado Livre adiou a data)</option><option value="etiqueta">Só etiqueta liberada, ainda não impressa (≈ “Para Imprimir” do UpSeller)</option><option value="nf">Falta emitir a nota fiscal (≈ “Para Emitir”)</option><option value="impressa">Só etiqueta já impressa</option></select></label>
   </div>
-  <button class="primario" id="vEnviar">Buscar o que falta enviar e calcular</button>
+  <button class="primario" id="vEnviar" data-busca>Buscar o que falta enviar e calcular</button>
 </section>
+{% endif %}
 
 <p id="vMsg" class="aviso" hidden role="status"></p>
 <div id="vProg" class="progresso" hidden><div id="vBarra"></div><span id="vTxt"></span></div>
@@ -39,7 +58,7 @@
     <p id="vDivRes" class="aviso" hidden role="status"></p>
     <div class="acoes"><button class="primario" id="vDivAvisar" disabled>Enviar aviso às marcadas</button><button class="secundario" id="vDivEtq" disabled>Etiquetas 10×15 de aviso (marcadas)</button><button class="secundario" id="vDivFiltrar" type="button">Mostrar só estas vendas na lista</button></div>
   </section>
-  <div id="vDivCfg" hidden data-auto="{{ '1' if aviso_auto else '' }}" data-confirmacao="{{ aviso_confirmacao }}" data-modelo="{{ aviso_modelo }}"></div>
+  <div id="vDivCfg" hidden data-direto="{{ '1' if direto else '' }}" data-auto="{{ '1' if aviso_auto else '' }}" data-confirmacao="{{ aviso_confirmacao }}" data-modelo="{{ aviso_modelo }}"></div>
   <div id="vPainelAviso" class="cartao painel-preco" hidden>
     <div class="painel-topo"><h2>Etiqueta de aviso 10 × 15 cm (mesmo tamanho da etiqueta do Mercado Livre)</h2><span class="painel-botoes"><button class="secundario" id="vAvisoX" type="button" title="Fechar" aria-label="Fechar">✕</button></span></div>
     <p class="suave pequeno">Uma etiqueta para cada pacote da venda ("Pacote 1 de 2", "Pacote 2 de 2"). Cole em cada caixa, ao lado da etiqueta do Mercado Livre. Na Zebra: baixe o .zpl. Em outra impressora: "Imprimir" abre a impressão do navegador já no tamanho 10 × 15.</p>
@@ -48,7 +67,7 @@
     <div class="etq-lista" id="vAvisoPrev"></div>
     <div class="acoes"><button class="primario" id="vAvisoBaixar">Baixar arquivo .zpl (Zebra)</button><button class="secundario" id="vAvisoImprimir">Imprimir (navegador)</button><button class="secundario" id="vAvisoCopiar">Copiar código ZPL</button><button class="secundario" id="vAvisoFechar">Fechar</button></div>
   </div>
-  <details class="cartao" id="vUpsCaixa">
+  <details class="cartao" id="vUpsCaixa"{{ " hidden" if direto }}>
     <summary>Conferir com o UpSeller (ver quais pedidos vieram a mais)</summary>
     <p class="suave pequeno">Cole aqui os números dos pedidos que o UpSeller mostra (“Nº de Pedido da Plataforma”), um por linha ou separados por espaço ou vírgula. A tela marca os pedidos daqui que não estão na lista do UpSeller e diz quais do UpSeller não vieram aqui. Use o botão ⧉ ao lado do número do pedido para copiar e procurar no UpSeller.</p>
     <label class="inline-campo">Ou anexe a planilha do UpSeller (Excel; pode escolher até 3 de uma vez): <input type="file" id="vUpsArquivo" accept=".xlsx,.xlsm" multiple></label>
@@ -77,6 +96,7 @@
     <button class="primario" id="vPausar" disabled title="Pausa os anúncios das vendas marcadas. O anúncio (Mercado Livre ou Shopee) só muda depois da confirmação.">Pausar anúncios selecionados</button>
     <button class="primario" id="vPreco" disabled>Atualizar preço no anúncio — ML e Shopee</button>
     <button class="secundario" id="vEtqGerar" disabled>Gerar etiqueta 60×40</button>
+    <button class="secundario" id="vEtqGerar40" disabled>Gerar etiqueta 40×40</button>
     <button class="secundario" id="vEtqGerada" disabled title="Anota na planilha que a etiqueta destas vendas já foi gerada">Marcar etiqueta gerada</button>
     <button class="secundario" id="vEtqCancelada" disabled title="Anota na planilha que a etiqueta destas vendas foi cancelada">Marcar etiqueta cancelada</button>
     <div id="vPrecoDica" class="mlbs"></div>
@@ -93,13 +113,14 @@
   </div>
 
   <div id="vPainelEtq" class="cartao painel-preco" hidden>
-    <div class="painel-topo"><h2>Etiqueta 60 × 40 mm (Zebra, rolo)</h2><span class="painel-botoes"><button class="secundario" id="vEtqMin" type="button">Minimizar</button><button class="secundario" id="vEtqX" type="button" title="Fechar" aria-label="Fechar">✕</button></span></div>
+    <div class="painel-topo"><h2>Etiqueta de produção (rolo)</h2><span class="painel-botoes"><button class="secundario" id="vEtqMin" type="button">Minimizar</button><button class="secundario" id="vEtqX" type="button" title="Fechar" aria-label="Fechar">✕</button></span></div>
     <div id="vEtqCorpo">
-    <p class="suave pequeno">Cada etiqueta traz o SKU e a quantidade em letras grandes. Venda com mais de um produto sai numa etiqueta só, com o tamanho adaptado para caber tudo. Baixe o arquivo e envie para a Zebra, ou copie o código e cole no programa da impressora. A imagem abaixo é só uma prévia aproximada.</p>
+    <p class="suave pequeno">Cada etiqueta traz o SKU e a quantidade em letras grandes. Venda com mais de um produto sai numa etiqueta só, com o tamanho adaptado para caber tudo. Na Zebra: baixe o arquivo .zpl, ou copie o código e cole no programa da impressora. Em outra impressora de etiquetas: "Imprimir" abre a impressão do navegador já no tamanho certo. A imagem abaixo é só uma prévia aproximada.</p>
+    <label class="inline-campo">Tamanho: <select id="vEtqTam"><option value="60">60 × 40 mm</option><option value="40">40 × 40 mm</option></select></label>
     <label class="inline-campo">Resolução da impressora: <select id="vEtqDpi"><option value="203">203 dpi (padrão)</option><option value="300">300 dpi</option></select></label>
     <p class="pequeno" id="vEtqRes"></p>
     <div class="etq-lista" id="vEtqPrev"></div>
-    <div class="acoes"><button class="primario" id="vEtqBaixar">Baixar arquivo .zpl</button><button class="secundario" id="vEtqCopiar">Copiar código ZPL</button><button class="secundario" id="vEtqMarcar">Marcar estas vendas como etiqueta gerada</button><button class="secundario" id="vEtqFechar">Fechar</button></div>
+    <div class="acoes"><button class="primario" id="vEtqBaixar">Baixar arquivo .zpl</button><button class="secundario" id="vEtqImprimir">Imprimir (navegador)</button><button class="secundario" id="vEtqCopiar">Copiar código ZPL</button><button class="secundario" id="vEtqMarcar">Marcar estas vendas como etiqueta gerada</button><button class="secundario" id="vEtqFechar">Fechar</button></div>
     </div>
   </div>
 

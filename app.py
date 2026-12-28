@@ -21,6 +21,7 @@ from werkzeug.security import check_password_hash
 
 import envios
 import etiquetas
+import aprendizado
 import conhecimento
 import divididas
 import elisson
@@ -908,7 +909,17 @@ def api_perguntas_listar():
         dias = c.get('dias')
         if dias not in (None, 7, 15, 30, 60, 90):
             raise envios.ArquivoInvalido('Período inválido.')
-        return jsonify(ok=True, **perguntas.listar(_conta_valida(c), c.get('situacao', 'a_responder'), dias))
+        return jsonify(ok=True, **perguntas.listar(_conta_valida(c), c.get('situacao', 'a_responder'), dias, c.get('detalhes') is not False))
+    except Exception as exc:
+        return _erro_leitura(exc)
+
+
+@app.post('/api/perguntas/detalhes')
+def api_perguntas_detalhes():
+    """Somente leitura: anúncio (título, SKU, preço, foto) e apelido do comprador, para completar a lista já na tela."""
+    try:
+        c = request.get_json(silent=True) or {}
+        return jsonify(ok=True, **perguntas.detalhes(_conta_valida(c), c.get('mlbs'), c.get('compradores')))
     except Exception as exc:
         return _erro_leitura(exc)
 
@@ -924,10 +935,43 @@ def api_perguntas_prazo():
 
 @app.post('/api/perguntas/sugerir')
 def api_perguntas_sugerir():
-    """SOMENTE LEITURA: a IA escreve um rascunho a partir do anúncio. Nada é enviado ao Mercado Livre."""
+    """A IA escreve um rascunho; nada é enviado ao Mercado Livre. Com `orientacao`, guarda o ensinamento na aba Aprendizado IA da planilha."""
     try:
-        conta, pid = sugestao.validar(request.get_json(silent=True) or {})
-        return jsonify(ok=True, somente_leitura=True, conta=conta, **sugestao.sugerir(conta, pid))
+        c = request.get_json(silent=True) or {}
+        conta, pid = sugestao.validar(c)
+        texto, escopo = aprendizado.validar_orientacao(c)
+        r = sugestao.sugerir(conta, pid, texto, escopo, str(c.get('anterior') or ''))
+        return jsonify(ok=True, somente_leitura=not r['guardada'], conta=conta, **r)
+    except Exception as exc:
+        return _erro_leitura(exc)
+
+
+@app.post('/api/perguntas/aprender')
+def api_perguntas_aprender():
+    """Depois de um envio confirmado: guarda na planilha a pergunta e a resposta publicadas (relidas no Mercado Livre)."""
+    try:
+        c = request.get_json(silent=True) or {}
+        conta, pid = sugestao.validar(c)
+        return jsonify(ok=True, origem=sugestao.aprender(conta, pid, c.get('rascunho')))
+    except Exception as exc:
+        return _erro_leitura(exc)
+
+
+@app.post('/api/perguntas/aprendizado')
+def api_perguntas_aprendizado():
+    """Somente leitura: quantas orientações a IA já tem e quantos rascunhos foram enviados sem mudança."""
+    try:
+        return jsonify(ok=True, somente_leitura=True, **aprendizado.placar(aprendizado.ler()))
+    except Exception as exc:
+        return _erro_leitura(exc)
+
+
+@app.post('/api/perguntas/esquecer')
+def api_perguntas_esquecer():
+    """Desliga uma orientação (coluna Ativo = Não). A linha continua na planilha e pode ser religada lá."""
+    try:
+        aprendizado.esquecer((request.get_json(silent=True) or {}).get('id'))
+        return jsonify(ok=True)
     except Exception as exc:
         return _erro_leitura(exc)
 

@@ -223,6 +223,8 @@ def _ml(tk, caminho, params=None):
             return r.json()
         except (requests.RequestException, RuntimeError, ValueError) as exc:
             ultimo = exc
+            if getattr(getattr(exc, 'response', None), 'status_code', None) == 404:
+                break                                # não existe: repetir só atrasa
             if tentativa < 2:
                 time.sleep(0.6 + tentativa)
     raise RuntimeError(str(ultimo))

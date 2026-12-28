@@ -132,6 +132,29 @@ class TestListar(Base):
             self.assertEqual(self.post('/api/perguntas/listar', corpo).status_code, 400)
 
 
+class TestDetalhes(Base):
+    def test_lista_rapida_e_detalhes_depois(self):
+        d = self.post('/api/perguntas/listar', {'conta': 'ML19', 'detalhes': False}).get_json()
+        self.assertIsNone(d['perguntas'][0]['item'])
+        self.assertEqual(d['perguntas'][0]['comprador'], '')
+        d = self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': ['MLB100000001'], 'compradores': ['501']}).get_json()
+        self.assertEqual((d['itens']['MLB100000001']['sku'], d['compradores']['501'], d['itens_falharam']), ('GEO2', 'RAFAELA', False))
+
+    def test_um_anuncio_com_problema_nao_derruba_os_outros(self):
+        def lote(tk, ids, attributes=None):
+            if 'MLB100000003' in ids:
+                raise RuntimeError('404 Client Error')
+            return [{'code': 200, 'body': {'id': i, 'title': 't'}} for i in ids]
+        with mock.patch.object(fontes, 'lote_bloqueado', lambda: True), mock.patch.object(fontes, 'itens_lote', lote):
+            d = self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': ['MLB10000000%d' % i for i in range(1, 6)], 'compradores': []}).get_json()
+        self.assertEqual(len(d['itens']), 4)
+        self.assertFalse(d['itens_falharam'])
+
+    def test_entradas_invalidas(self):
+        for mlbs, compradores in ((['x'], []), (['MLB100000001'] * 41, []), ('MLB100000001', []), ([], ['../1'])):
+            self.assertEqual(self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': mlbs, 'compradores': compradores}).status_code, 400)
+
+
 class TestPrazo(Base):
     def test_prazo(self):
         d = self.post('/api/perguntas/prazo', {'conta': 'ML19'}).get_json()

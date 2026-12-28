@@ -364,6 +364,7 @@ class TestEndpointsVendas(unittest.TestCase):
         self.assertNotIn('value="SHOPEE"', ml); self.assertNotIn('id="vEnviar"', ml)
         self.assertIn('id="vEnviar"', dia); self.assertIn('data-direto=""', dia); self.assertNotIn('id="vAtrasadas"', dia)
         for html in (ml, dia):
+            self.assertIn('id="vUrgente"', html); self.assertIn('id="vLojas"', html)
             self.assertIn('id="vEtqGerar40"', html); self.assertIn('href="/vendas-ml"', html)
 
     def test_pedidos_atrasadas(self):

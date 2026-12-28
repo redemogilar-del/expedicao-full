@@ -20,6 +20,7 @@ MAX_TEXTO = 2000                 # limite do Mercado Livre
 POR_PAGINA = 50
 MAX_PAGINAS = 4                  # até 200 perguntas por conta em cada busca
 MAX_APELIDOS = 40
+MAX_DETALHES = 40
 JANELA = 60
 SITUACOES = {'a_responder': 'UNANSWERED', 'respondidas': 'ANSWERED', 'todas': None}
 PERIODOS_PRAZO = (('weekdays_working_hours', 'Seg a sex, das 9 às 18h'), ('weekdays_extra_hours', 'Seg a sex, das 18 às 00h'), ('weekend', 'Sábado e domingo'))
@@ -90,31 +91,39 @@ def _sku(corpo):
     return ', '.join(_skus(corpo)[:3])[:80]
 
 
+def _resumo_item(corpo):
+    link = str(corpo.get('permalink') or '')
+    return {'titulo': str(corpo.get('title') or ''), 'sku': _sku(corpo), 'skus': [x for x in _skus(corpo)[:10] if len(x) <= 80], 'preco': corpo.get('price'), 'estoque': corpo.get('available_quantity'),
+            'status': str(corpo.get('status') or ''), 'frete_gratis': bool((corpo.get('shipping') or {}).get('free_shipping')),
+            'thumb': _thumb(corpo), 'link': link if link.startswith('https://') else ''}
+
+
 def _itens(tk, ids):
-    """{mlb: dados do anúncio} em lotes de 20. Falhou um lote: as perguntas aparecem sem os dados do produto."""
+    """({mlb: dados do anúncio}, falhou). Um anúncio com problema não derruba os outros: a pergunta dele aparece sem os dados do produto."""
     ids = sorted({i for i in ids if fontes._MLB.match(i)})
+    saida, falhou = {}, False
 
     def ler(grupo):
         try:
             return fontes.itens_lote(tk, grupo, _CAMPOS)
-        except (RuntimeError, ValueError):
-            return None
+        except (RuntimeError, ValueError) as exc:
+            return [] if '404' in str(exc) else None         # anúncio que não existe mais não é falha de leitura
 
-    grupos = [ids[i:i + 20] for i in range(0, len(ids), 20)]
-    saida, falhou = {}, False
-    if not grupos:
-        return saida, falhou
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        for lote in ex.map(ler, grupos):
+    def juntar(lotes):
+        nonlocal falhou
+        for lote in lotes:
             falhou = falhou or lote is None
             for x in lote if isinstance(lote, list) else []:
                 corpo = x.get('body') if isinstance(x, dict) and x.get('code') == 200 else None
-                if not isinstance(corpo, dict) or not corpo.get('id'):
-                    continue
-                link = str(corpo.get('permalink') or '')
-                saida[corpo['id']] = {'titulo': str(corpo.get('title') or ''), 'sku': _sku(corpo), 'skus': [x for x in _skus(corpo)[:10] if len(x) <= 80], 'preco': corpo.get('price'), 'estoque': corpo.get('available_quantity'),
-                                      'status': str(corpo.get('status') or ''), 'frete_gratis': bool((corpo.get('shipping') or {}).get('free_shipping')),
-                                      'thumb': _thumb(corpo), 'link': link if link.startswith('https://') else ''}
+                if isinstance(corpo, dict) and corpo.get('id'):
+                    saida[corpo['id']] = _resumo_item(corpo)
+
+    if ids and not fontes.lote_bloqueado():
+        juntar([ler(ids[:1])])                       # o primeiro descobre se o ML aceita a leitura em lote (ver fontes.itens_lote)
+        ids = ids[1:]
+    passo = 1 if fontes.lote_bloqueado() else 20     # lote recusado: um a um, vários ao mesmo tempo
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        juntar(ex.map(ler, [ids[i:i + passo] for i in range(0, len(ids), passo)]))
     return saida, falhou
 
 
@@ -141,8 +150,19 @@ def _resposta(q):
     return {'texto': str(a.get('text') or ''), 'data': str(a.get('date_created') or ''), 'situacao': str(a.get('status') or '').upper()}
 
 
-def listar(conta, situacao='a_responder', dias=None):
-    """Perguntas da conta, das mais novas para as mais antigas (até 200). dias=None = todo o período."""
+def detalhes(conta, mlbs, compradores):
+    """Dados dos anúncios e apelidos dos compradores de um pedaço da lista (a tela mostra as perguntas antes e completa depois)."""
+    for lista, regra in ((mlbs, fontes._MLB), (compradores, _ID)):
+        if not isinstance(lista, list) or len(lista) > MAX_DETALHES or not all(isinstance(x, str) and regra.match(x) for x in lista):
+            raise envios.ArquivoInvalido('Lista de anúncios inválida.')
+    tk, _ = _conta(conta)
+    itens, falhou = _itens(tk, mlbs)
+    return {'conta': conta, 'itens': itens, 'itens_falharam': falhou, 'compradores': _apelidos(tk, compradores)}
+
+
+def listar(conta, situacao='a_responder', dias=None, completo=True):
+    """Perguntas da conta, das mais novas para as mais antigas (até 200). dias=None = todo o período.
+    completo=False: só as perguntas, sem os dados do anúncio nem o apelido (rápido; a tela pede `detalhes` depois)."""
     if situacao not in SITUACOES:
         raise envios.ArquivoInvalido('Situação de pergunta inválida.')
     tk, vendedor = _conta(conta)
@@ -169,8 +189,8 @@ def listar(conta, situacao='a_responder', dias=None):
         if fim or len(lista) < POR_PAGINA or (pagina + 1) * POR_PAGINA >= total:
             fim = True
             break
-    itens, falhou = _itens(tk, [str(q.get('item_id') or '') for q in achadas])
-    apelidos = _apelidos(tk, [str((q.get('from') or {}).get('id') or '') for q in achadas])
+    itens, falhou = _itens(tk, [str(q.get('item_id') or '') for q in achadas] if completo else [])
+    apelidos = _apelidos(tk, [str((q.get('from') or {}).get('id') or '') for q in achadas] if completo else [])
     saida = []
     for q in achadas:
         mlb, comprador = str(q.get('item_id') or ''), str((q.get('from') or {}).get('id') or '')

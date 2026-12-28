@@ -2,6 +2,7 @@
 da família). Só LEITURA: o site nunca altera essa planilha; quem edita é você, lá. Sem Flask.
 
 Apps Script da planilha (ação conhecimento_sku; trecho em apps_script/conhecimento_sku.gs). Variáveis: EXP_CONHECIMENTO_URL e EXP_CONHECIMENTO_KEY.
+Se esse caminho falhar (ex.: "Chave inválida"), lê a mesma planilha pelo Apps Script do ML Hub (ação ia_conhecimento_sku).
 Ordem de prioridade para a IA (a mesma da planilha): Regras Especiais do SKU > Base de Conhecimento da família > anúncio.
 """
 import os
@@ -22,22 +23,49 @@ TTL = 600                                              # a planilha é grande e 
 _CACHE, _LOCK = {}, threading.Lock()
 
 
-def configurado():
-    return os.environ.get('EXP_CONHECIMENTO_URL', '').strip().startswith('https://script.google.com/') and bool(os.environ.get('EXP_CONHECIMENTO_KEY', '').strip())
-
-
-def _chamar(acao, **dados):
+def _direto():
+    """(url, senha) do Apps Script da própria planilha de conhecimento, ou None."""
     url, chave = os.environ.get('EXP_CONHECIMENTO_URL', '').strip(), os.environ.get('EXP_CONHECIMENTO_KEY', '').strip()
-    if not url.startswith('https://script.google.com/') or not chave:
+    return (url, chave) if url.startswith('https://script.google.com/') and chave else None
+
+
+def configurado():
+    return bool(_direto()) or bool(os.environ.get('EXP_SHEETS_URL', '').strip() and os.environ.get('EXP_SHEETS_KEY', '').strip())
+
+
+def _pelo_direto(dados):
+    if not _direto():
         raise fontes.FonteIndisponivel('A planilha de conhecimento ainda não está ligada (falta EXP_CONHECIMENTO_URL e EXP_CONHECIMENTO_KEY no Render).')
+    url, chave = _direto()
     try:
-        d = fontes._post_planilha(url, dict(dados, chave=chave, acao=acao), 35, tentativas=2)       # só leitura: pode repetir
+        d = fontes._post_planilha(url, dict(dados, chave=chave, acao='conhecimento_sku'), 35, tentativas=2)       # só leitura: pode repetir
     except (requests.RequestException, ValueError) as exc:
         raise fontes.FonteIndisponivel('Não consegui falar com a planilha de conhecimento agora (%s). Tente de novo.' % str(exc)[:60])
     if not isinstance(d, dict) or d.get('ok') is not True:
         msg = str(d.get('error') or '')[:120] if isinstance(d, dict) else ''
         raise fontes.FonteIndisponivel('A planilha de conhecimento não aceitou o pedido%s. Confira se o trecho de apps_script/conhecimento_sku.gs foi colado, publicado numa nova versão, e se a chave é a mesma do Render.' % (' (' + msg + ')' if msg else ''))
     return d
+
+
+def _pelo_ml_hub(dados):
+    """Mesma leitura pelo Apps Script do ML Hub (apps_script/ia_aprendizado.gs), que já tem a senha certa no Render."""
+    return fontes._sheets_post(dict(dados, acao='ia_conhecimento_sku'), tentativas=2, falta='A leitura das regras pelo Apps Script do ML Hub ainda não foi ligada.')
+
+
+def _chamar(**dados):
+    """Dois caminhos para a mesma planilha; o que funcionou por último é tentado primeiro. Os dois falhando, vale o erro do caminho direto."""
+    caminhos = [_pelo_direto, _pelo_ml_hub]
+    if _CACHE.get('ml_hub'):
+        caminhos.reverse()
+    erros = {}
+    for f in caminhos:
+        try:
+            d = f(dados)
+            _CACHE['ml_hub'] = f is _pelo_ml_hub
+            return d
+        except fontes.FonteIndisponivel as exc:
+            erros[f] = exc
+    raise erros[_pelo_direto]
 
 
 def _txt(v, limite):
@@ -65,7 +93,7 @@ def ler(skus):
     """{'geral': {prompt, regras, respostas}, 'skus': {sku pedido: {encontrado, familia, regras_especiais, base_encontrada, base}}}.
     Falha vira FonteIndisponivel: nunca vira 'sem dados'."""
     lista = _limpar_skus(skus)
-    d = _chamar('conhecimento_sku', skus=lista)
+    d = _chamar(skus=lista)
     g = d.get('geral') if isinstance(d.get('geral'), dict) else {}
     geral = {'prompt': _txt(g.get('prompt'), LIM['prompt']), 'regras': _lista(g.get('regras'), LIM['regra'], MAX_REGRAS),
              'respostas': _lista(g.get('respostas'), LIM['resposta'], MAX_RESPOSTAS)}

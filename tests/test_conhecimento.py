@@ -17,18 +17,26 @@ RESP = {'ok': True, 'geral': {'prompt': 'P', 'regras': ['R1', '', 'R2'], 'respos
                               'base': [{'topico': 'O QUE É', 'texto': 'Manta'}, {'topico': 'VAZIO', 'texto': ''}]}, 'X': {'encontrado': False}}}
 
 
+def corpo_ml_hub(corpo):
+    return corpo['acao'] == 'ia_conhecimento_sku'
+
+
 class Base(unittest.TestCase):
+    ml_hub = {'ok': False, 'erro': 'Ação desconhecida: ia_conhecimento_sku'}
+
     def setUp(self):
         self.corpos, self.resp, self.cai = [], RESP, False
         conhecimento._CACHE.clear()
         p = mock.patch('fontes.time.sleep'); p.start(); self.addCleanup(p.stop)
-        for x in (mock.patch.object(fontes._SESS, 'post', self.post), mock.patch.dict(os.environ, {'EXP_CONHECIMENTO_URL': URL, 'EXP_CONHECIMENTO_KEY': 'k'})):
+        for x in (mock.patch.object(fontes._SESS, 'post', self.post), mock.patch.dict(os.environ, {'EXP_CONHECIMENTO_URL': URL, 'EXP_CONHECIMENTO_KEY': 'k', 'EXP_SHEETS_URL': URL, 'EXP_SHEETS_KEY': 'h'})):
             x.start(); self.addCleanup(x.stop)
         app_mod.app.config['TESTING'] = True
         self.c = app_mod.app.test_client()
         self.assertEqual(self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'}).status_code, 302)
 
     def post(self, url, json=None, **kw):
+        if corpo_ml_hub(json):
+            return mock.Mock(raise_for_status=lambda: None, json=lambda: self.ml_hub)
         self.corpos.append((url, json))
         if self.cai:
             raise requests.ConnectionError('caiu')
@@ -56,6 +64,12 @@ class TestLer(Base):
         antes = len(self.corpos)
         self.assertEqual(conhecimento.ler_guardado(['X']), conhecimento.ler_guardado(['X']))
         self.assertEqual(len(self.corpos), antes + 1)
+
+    def test_chave_invalida_le_pelo_ml_hub(self):
+        self.resp, self.ml_hub = {'ok': False, 'error': 'Chave inválida.'}, RESP
+        self.assertEqual(self.ler(['VP4O_5m2']).get_json()['skus']['VP4O_5m2']['familia'], 'VP50')
+        self.ler(['X'])
+        self.assertEqual(len(self.corpos), 1)                    # da segunda vez vai direto no que funciona
 
     def test_nunca_escreve_so_le(self):
         self.ler(['X'])

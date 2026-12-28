@@ -5,6 +5,7 @@ confere no Mercado Livre depois de enviar, nunca repete o envio sozinho e nunca 
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import logging
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ import envios
 import fontes
 import skus
 
+log = logging.getLogger('expedicao')
 CONFIRMACAO = 'RESPONDER_PERGUNTA'
 MAX_TEXTO = 2000                 # limite do Mercado Livre
 POR_PAGINA = 50
@@ -107,16 +109,27 @@ def _itens(tk, ids):
         try:
             return fontes.itens_lote(tk, grupo, _CAMPOS)
         except (RuntimeError, ValueError) as exc:
-            return [] if '404' in str(exc) else None         # anúncio que não existe mais não é falha de leitura
+            log.warning('Perguntas: leitura de %d anúncio(s) falhou: %s', len(grupo), str(exc)[:120])
+            return []
+
+    def ler_um(mlb):
+        """Segunda chance, sozinho e pelo caminho que a sugestão da IA usa. None = falhou; {} = o anúncio não existe mais."""
+        try:
+            return fontes._ml(tk, '/items/' + mlb, dict(fontes.COM_SKU_VARIACAO, attributes=_CAMPOS))
+        except (RuntimeError, ValueError) as exc:
+            if '404' in str(exc):
+                return {}
+            log.warning('Perguntas: anúncio %s não foi lido: %s', mlb, str(exc)[:120])
+            return None
 
     def juntar(lotes):
-        nonlocal falhou
         for lote in lotes:
-            falhou = falhou or lote is None
             for x in lote if isinstance(lote, list) else []:
                 corpo = x.get('body') if isinstance(x, dict) and x.get('code') == 200 else None
                 if isinstance(corpo, dict) and corpo.get('id'):
                     saida[corpo['id']] = _resumo_item(corpo)
+
+    todos = ids
 
     if ids and not fontes.lote_bloqueado():
         juntar([ler(ids[:1])])                       # o primeiro descobre se o ML aceita a leitura em lote (ver fontes.itens_lote)
@@ -124,6 +137,13 @@ def _itens(tk, ids):
     passo = 1 if fontes.lote_bloqueado() else 20     # lote recusado: um a um, vários ao mesmo tempo
     with ThreadPoolExecutor(max_workers=6) as ex:
         juntar(ex.map(ler, [ids[i:i + passo] for i in range(0, len(ids), passo)]))
+    # o lote pode responder 200 e recusar anúncio por anúncio lá dentro: o que faltou é lido de novo, um a um
+    faltam = [i for i in todos if i not in saida]
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for corpo in ex.map(ler_um, faltam):
+            if isinstance(corpo, dict) and corpo.get('id'):
+                saida[corpo['id']] = _resumo_item(corpo)
+            falhou = falhou or corpo is None
     return saida, falhou
 
 

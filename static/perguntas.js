@@ -276,6 +276,7 @@ async function sugerir(q, orientacao, escopo, anterior){
   try {
     const s = await json('/api/perguntas/sugerir', {conta: q.conta, pergunta: q.id, orientacao: orientacao || '', escopo: escopo || 'sku', anterior: anterior || ''});
     SUGESTOES.set(q.id, s);
+    if (s.item && !q.item) q.item = s.item;   // a lista não tinha conseguido ler este anúncio
     if (orientacao) { ORIENTACOES.delete(q.id); if (s.guardada) carregarPlacar(); }
   } catch (e) { SUGESTOES.set(q.id, {erro: e.message, orientacoes: (antes && antes.orientacoes) || [], resposta: '', falta: ''}); }
   PEDINDO.delete(q.id); desenhar();

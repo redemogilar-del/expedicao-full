@@ -140,12 +140,23 @@ class TestDetalhes(Base):
         d = self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': ['MLB100000001'], 'compradores': ['501']}).get_json()
         self.assertEqual((d['itens']['MLB100000001']['sku'], d['compradores']['501'], d['itens_falharam']), ('GEO2', 'RAFAELA', False))
 
+    def test_lote_que_recusa_por_dentro_le_um_a_um(self):
+        def um(tk, caminho, params=None):
+            self.assertEqual(params['include_attributes'], 'all')
+            return {'id': caminho.split('/')[-1], 'title': 'Manta'}
+        with mock.patch.object(fontes, 'itens_lote', lambda tk, ids, a=None: [{'code': 403, 'body': {'message': 'x'}} for _ in ids]), mock.patch.object(fontes, '_ml', um):
+            d = self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': ['MLB100000001', 'MLB100000002'], 'compradores': []}).get_json()
+        self.assertEqual(d['itens']['MLB100000002']['titulo'], 'Manta')
+        self.assertFalse(d['itens_falharam'])
+
     def test_um_anuncio_com_problema_nao_derruba_os_outros(self):
         def lote(tk, ids, attributes=None):
             if 'MLB100000003' in ids:
                 raise RuntimeError('404 Client Error')
             return [{'code': 200, 'body': {'id': i, 'title': 't'}} for i in ids]
-        with mock.patch.object(fontes, 'lote_bloqueado', lambda: True), mock.patch.object(fontes, 'itens_lote', lote):
+        def um(tk, caminho, params=None):
+            raise RuntimeError('404 Client Error')
+        with mock.patch.object(fontes, 'lote_bloqueado', lambda: True), mock.patch.object(fontes, 'itens_lote', lote), mock.patch.object(fontes, '_ml', um):
             d = self.post('/api/perguntas/detalhes', {'conta': 'ML19', 'mlbs': ['MLB10000000%d' % i for i in range(1, 6)], 'compradores': []}).get_json()
         self.assertEqual(len(d['itens']), 4)
         self.assertFalse(d['itens_falharam'])

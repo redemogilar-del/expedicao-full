@@ -91,7 +91,7 @@ async function buscar(){
     if (enviar) PERIODO = (DIRETO ? (FILTRO.prazo === 'proximos' ? 'Próximos dias' : FILTRO.prazo === 'hoje' ? 'Envios de hoje' : 'Atrasadas') + ' (' : 'A enviar hoje (pedidos de ') + PERIODO + ')';
     progresso('Calculando o lucro…', 95);
     await recalcular();
-    LOJA = ''; aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
+    LOJA = ''; URGENTE = false; aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
     if (!LINHAS.some(r => r.grupo !== 'full' && r.grupo === 'a_enviar')) sub = 'todos';
     ETQ = {}; ETQ_VISTOS = new Set(); ETQ_ERRO = '';
     $('vResultado').hidden = false; desenhar(); progresso(null); carregarEtiquetas(); iniciarDivididas();
@@ -143,10 +143,21 @@ const naUps = r => !!UPS && (UPS.has(String(r.pedido)) || (!!r.pack_id && UPS.ha
 const soUps = r => !!r.pedido_upseller;      // linha trazida só porque está no UpSeller (a busca não tinha trazido)
 // filtro "expira em X horas" (como o Modo Rápido do UpSeller): prazo de despacho até agora + X h; vencidos entram; sem prazo conhecido continua na lista
 const expiraEm = r => { const h = $('vExpira').value; if (h === '' || !r.limite_dt) return true; const t = Date.parse(r.limite_dt); return Number.isNaN(t) || t <= Date.now() + Number(h) * 3600000; };
+// "Enviar primeiro": só o que já pode ser despachado (fora as que o ML ainda não liberou), do prazo mais antigo ao mais novo; sem prazo conhecido no fim
+let URGENTE = false;
+const podeDespachar = r => r.grupo === 'a_enviar' && r.substatus !== 'buffered';
+const ordemUrgente = (a, b) => (a.limite_envio || '9999').localeCompare(b.limite_envio || '9999') || String(a.limite_dt || '').localeCompare(String(b.limite_dt || '')) || String(a.data).localeCompare(String(b.data));
+function urgencia(r){
+  if (!podeDespachar(r)) return '';
+  if (!r.limite_envio) return el('div', {class: 'mlbs'}, 'sem prazo informado: confira no Mercado Livre');
+  const dias = Math.round((Date.parse(dataIso(new Date())) - Date.parse(r.limite_envio)) / 86400000);
+  if (dias < 0) return '';
+  return el('div', {}, el('span', {class: 'tag ' + (dias ? 'v-prejuizo' : 'v-abaixo')}, dias ? 'atrasada ' + dias + (dias === 1 ? ' dia' : ' dias') : 'enviar hoje'));
+}
 function visiveis(){
   const q = busca.trim().toLowerCase();      // os botões do UpSeller NÃO mexem nesta lista: eles só filtram a tabela da caixa "Conferir com o UpSeller"
-  return LINHAS.filter(r => daAba(r) && noSub(r) && (!DIV_SO || dividida(r)) && (!CLASSES.size || CLASSES.has(r.classe)) && (!UPS || !UPF.size || (UPF.has('no') && naUps(r)) || (UPF.has('fora') && !naUps(r))) && expiraEm(r)
-    && (!q || [r.pedido, r.pack_id, r.envio_id, r.pedido_upseller, r.sku, r.titulo, r.mlb].join(' ').toLowerCase().includes(q))).sort(ordem);
+  return LINHAS.filter(r => daAba(r) && noSub(r) && (!URGENTE || podeDespachar(r)) && (!DIV_SO || dividida(r)) && (!CLASSES.size || CLASSES.has(r.classe)) && (!UPS || !UPF.size || (UPF.has('no') && naUps(r)) || (UPF.has('fora') && !naUps(r))) && expiraEm(r)
+    && (!q || [r.pedido, r.pack_id, r.envio_id, r.pedido_upseller, r.sku, r.titulo, r.mlb].join(' ').toLowerCase().includes(q))).sort(URGENTE ? ordemUrgente : ordem);
 }
 
 const infoDe = r => INFO[chaveInfo(r)];
@@ -339,6 +350,7 @@ function desenhar(){
     for (const [k, nome, n] of [['no', 'Encontradas no UpSeller', esc.filter(naUps).length], ['fora', 'Não encontradas no UpSeller', esc.filter(r => !naUps(r)).length]])
       ub.append(el('button', {class: UPF.has(k) ? 'on' : '', title: 'Pode ligar junto com os filtros de situação acima', onclick: () => alterna(UPF, k)}, nome + ' (' + n + ')'));
   }
+  { const b = $('vUrgente'); b.hidden = aba === 'full'; b.className = URGENTE ? 'on' : ''; b.textContent = 'Enviar primeiro (' + esc.filter(podeDespachar).length + ')'; }
   cabecalho();
   const lista = visiveis(), corpo = $('vCorpo'); corpo.replaceChildren(...lista.map(linha));
   $('vVazio').hidden = lista.length > 0;
@@ -553,7 +565,7 @@ function zplDoCanvas(c){
 }
 function etiquetasDosMarcados(){
   const por = new Map();
-  for (const r of LINHAS) if (SEL.has(r._i)) {
+  for (const r of URGENTE ? [...LINHAS].sort(ordemUrgente) : LINHAS) if (SEL.has(r._i)) {      // as etiquetas saem na mesma ordem da lista
     const k = r.conta + '|' + (r.envio_id || r.pack_id || r.pedido), g = por.get(k) || new Map();
     const sku = r.sku || SEM_SKU; g.set(sku, (g.get(sku) || 0) + (Number(r.quantidade) || 0)); por.set(k, g);
   }
@@ -613,7 +625,7 @@ function linha(r){
     el('td', {class: 'n ' + (r.perda_tipo === 'prejuizo' ? 'neg' : '')}, r.perda ? el('span', {}, brl(r.perda), el('div', {class:'mlbs'}, r.perda_tipo === 'prejuizo' ? 'prejuízo' : 'deixou de ganhar')) : '—'),
     el('td', {}, r.conta), el('td', {}, el('span', {class:'pedido-n'}, r.pedido, botaoCopiar(r.pedido)), el('div', {class:'mlbs'}, r.data), soUps(r) ? el('div', {}, el('span', {class:'tag v-abaixo', title:'Este pedido está no UpSeller e a busca não o tinha trazido; foi buscado no Mercado Livre pelo número'}, 'só no UpSeller')) : ''),
     el('td', {}, r.envio_id ? el('span', {class:'pedido-n', title:'Número do envio'}, r.envio_id, botaoCopiar(r.envio_id)) : '—', dividida(r) ? el('div', {}, el('span', {class:'tag pacote', title:'O Mercado Livre dividiu esta venda em ' + r.pacotes + ' envios (uma etiqueta para cada). Veja a caixa "Vendas que o Mercado Livre dividiu em pacotes" acima.'}, 'Pacote ' + r.pacote_num + ' de ' + r.pacotes)) : '', r.pack_id && r.pack_id !== r.pedido ? el('div', {class:'mlbs', title:'Número da venda no Mercado Livre (carrinho)'}, 'venda ML ' + r.pack_id, botaoCopiar(r.pack_id)) : ''), el('td', {}, campoSku(r)),
-    el('td', {}, el('span', {class:'tag e-' + r.grupo, title: r.status_envio ? r.status_envio + (r.substatus ? ' / ' + r.substatus : '') : ''}, r.status_rotulo || '—')),
+    el('td', {}, el('span', {class:'tag e-' + r.grupo, title: r.status_envio ? r.status_envio + (r.substatus ? ' / ' + r.substatus : '') : ''}, r.status_rotulo || '—'), urgencia(r)),
     el('td', {}, r.mlb),
     el('td', {}, r.titulo.slice(0, 70), r.obs ? el('div', {class:'mlbs'}, r.obs) : ''),
     el('td', {class:'n'}, num(r.quantidade)), el('td', {class:'n'}, brl(r.venda)), el('td', {class:'n'}, brl(r.tarifa)), el('td', {class:'n'}, campoFrete(r)), el('td', {class:'n'}, brl(r.imposto)),
@@ -625,6 +637,15 @@ $('vUpsConferir').onclick = async () => { UPS_CONTA = {}; PLANILHA = null; UPS_C
 $('vUpsLimpar').onclick = () => { $('vUpsMotivosCx').hidden = true; $('vUpsMotivoTxt').textContent = ''; $('vUpsTexto').value = ''; UPS = null; UPF.clear(); UPS_FILTRO = 'todos'; UPS_FALTAM = []; $('vUpsRes').textContent = ''; desenhar(); };
 $('vBusca').oninput = e => { busca = e.target.value; desenhar(); };
 $('vExpira').onchange = () => desenhar();
+$('vUrgente').onclick = () => {
+  URGENTE = !URGENTE;
+  const fora = URGENTE ? LINHAS.filter(r => SEL.has(r._i) && !podeDespachar(r)) : [];
+  fora.forEach(r => SEL.delete(r._i));                 // nenhuma ação pega venda que saiu da lista
+  if (URGENTE) sub = 'a_enviar';
+  $('vPainelEtq').hidden = true;
+  mensagem(URGENTE ? 'Mais atrasadas em cima. Ficaram de fora as que o Mercado Livre ainda não liberou para envio.' + (fora.length ? ' ' + fora.length + ' delas estavam marcadas e foram desmarcadas.' : '') : '', 'ok');
+  desenhar();
+};
 $('vMarcarRuins').onclick = () => {
   const a = visiveis().filter(r => r.classe === 'abaixo' || r.classe === 'prejuizo'); a.forEach(r => SEL.add(r._i)); desenhar();
   mensagem(a.length + ' vendas marcadas para não enviar. Desmarque na lista as que quiser enviar mesmo assim.', 'ok');

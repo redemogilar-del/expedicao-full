@@ -167,7 +167,9 @@ def _item(corpo, qtd):
     """'VP4O_15m2 (Mantatec Vp50) / Tecido Estruturante…' -> SKU, variação e título."""
     esq, _, titulo = corpo.partition(' / ')
     var = ''
-    m = re.match(r'^(.*?)\s*\(([^()]*)\)\s*$', esq)
+    # A variação vem separada por ESPAÇO: 'SKU (Branco)'. Parêntese colado no SKU ('..._1Om_(10un_CX_LUZ)') é parte do SKU:
+    # antes ele virava 'variação' e a etiqueta grande saía sem o '(10un_CX_LUZ)' (kit conduíte sem as caixinhas, 12/2026).
+    m = re.match(r'^(.*?)\s+\(([^()]*)\)\s*$', esq)
     if m and m.group(1).strip():
         esq, var = m.group(1), m.group(2)
     sku = esq.strip()

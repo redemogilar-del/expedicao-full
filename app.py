@@ -50,7 +50,7 @@ app.config.update(
 USUARIO = os.environ.get('EXP_LOGIN_USER', '')
 SENHA_HASH = os.environ.get('EXP_LOGIN_PASSWORD_HASH', '')
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True), ('reputacao', 'Reputação', True)]
+ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('vendas-ml', 'Vendas Mercado Livre', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True), ('reputacao', 'Reputação', True)]
 
 
 def _configurado():
@@ -171,7 +171,17 @@ def api_reputacao_ler():
 
 @app.get('/vendas')
 def vendas_pagina():
-    return render_template('vendas.html', abas=ABAS, ativa='vendas', padrao=vendas.PADRAO, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'),
+    return _tela_vendas('vendas')
+
+
+@app.get('/vendas-ml')
+def vendas_ml_pagina():
+    """Mesma tela da Vendas do dia, só com ML19 e ML44 e sem nada do UpSeller: botões "Atrasadas. Enviar" e "Próximos dias"."""
+    return _tela_vendas('vendas-ml')
+
+
+def _tela_vendas(ativa):
+    return render_template('vendas.html', abas=ABAS, ativa=ativa, direto=ativa == 'vendas-ml', padrao=vendas.PADRAO, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'),
                            aviso_auto=_aviso_auto(), aviso_modelo=divididas.MODELO, aviso_confirmacao=divididas.CONFIRMACAO)
 
 
@@ -983,15 +993,18 @@ def api_vendas_pedidos():
         if etapa not in fontes.ETAPAS_ENVIO:
             raise envios.ArquivoInvalido('Etapa do envio inválida.')
         prazo, hoje = c.get('prazo', ''), datetime.now(FUSO).strftime('%Y-%m-%d')
-        if prazo not in ('', 'hoje', 'proximos'):
+        if prazo not in ('', 'hoje', 'proximos', 'atrasadas'):
             raise envios.ArquivoInvalido('Prazo inválido.')
         expira = _expira_ate(c.get('expira_horas'))
+        if prazo == 'atrasadas' and c['conta'] == shopee.CONTA:
+            raise envios.ArquivoInvalido('A lista "Atrasadas" é só do Mercado Livre.')
         if c['conta'] == shopee.CONTA:            # Shopee: todos os pedidos a enviar de uma vez (são poucos), com a renda real
             if off:
                 return jsonify(ok=True, itens=[], total=0, proximo=off, concluido=True)
             return jsonify(ok=True, **shopee.pedidos_vendas(etapa, hoje if prazo == 'hoje' else None, hoje if prazo == 'proximos' else None, expira))
         r = fontes.pedidos_financeiros(c['conta'], de.strftime('%Y-%m-%d'), ate.strftime('%Y-%m-%d'), off, somente_a_enviar=c.get('somente_a_enviar') is True, etapa=etapa,
-                                       vence_ate=hoje if prazo == 'hoje' else None, vence_apos=hoje if prazo == 'proximos' else None, expira_ate=expira)
+                                       vence_ate=hoje if prazo == 'hoje' else None, vence_apos=hoje if prazo == 'proximos' else None, expira_ate=expira,
+                                       atraso_antes=hoje if prazo == 'atrasadas' else None)
         return jsonify(ok=True, **r)
     except Exception as exc:
         return _erro_leitura(exc)

@@ -13,6 +13,10 @@ const ROT = {prejuizo: 'Prejuízo', abaixo: 'Abaixo da margem', dentro: 'Dentro 
 const ENV = {a_enviar: 'A enviar', enviado: 'Já enviado', full: 'Full'};
 const CONFIRMACAO = 'APLICAR_PRECO_VENDAS';
 
+const DIRETO = $('vDivCfg').dataset.direto === '1';     // aba Vendas Mercado Livre: mesma tela, sem UpSeller e sem Shopee
+const NOME_LISTA = {atrasadas: 'Envios de hoje: Atrasadas. Enviar', hoje: 'Envios de hoje (atrasadas e as que vencem hoje)', proximos: 'Próximos dias'};
+const travarBusca = v => { for (const b of document.querySelectorAll('[data-busca]')) b.disabled = v; };
+
 let RAW = [], CAD = {}, LINHAS = [], SEL = new Set(), OVR = {}, INFO = {}, PEND = new Set(), IMPOSTOS = {}, RES = {};
 let PERIODO = '', DIA = '', VERSAO = 0;
 let MODO_ENVIAR = false, aba = 'mogilar', sub = 'a_enviar', busca = '';
@@ -48,7 +52,7 @@ async function buscar(){
   const escolhida = $('vEConta').value, contas = escolhida === 'TODAS' ? ['ML19', 'ML44', 'SHOPEE'] : escolhida === 'AMBAS' ? ['ML19', 'ML44'] : [escolhida];
   const hoje = new Date(), ini = new Date(); ini.setDate(ini.getDate() - DIAS_A_ENVIAR);
   const de = dataIso(ini), ate = dataIso(hoje);
-  $('vEnviar').disabled = true; mensagem(''); $('vResultado').hidden = true;
+  travarBusca(true); mensagem(''); $('vResultado').hidden = true;
   try {
     UPS = null; UPF.clear(); UPS_FILTRO = 'todos'; $('vUpsRes').textContent = '';
     RAW = []; SEL.clear(); OVR = {}; INFO = {}; PEND = new Set(); RES = {}; IMPOSTOS = {}; VERSAO++;
@@ -71,7 +75,7 @@ async function buscar(){
         }
       }));
     }));
-    if (!RAW.length) { progresso(null); mensagem('Nenhum pedido pago esperando envio nessa etapa.', ''); $('vEnviar').disabled = false; return; }
+    if (!RAW.length) { progresso(null); mensagem(DIRETO ? 'Nenhuma venda em "' + NOME_LISTA[$('vPrazo').value] + '" nessa etapa.' : 'Nenhum pedido pago esperando envio nessa etapa.', ''); travarBusca(false); return; }
     const skus = [...new Set(RAW.map(r => r.sku).filter(Boolean))]; CAD = {};
     for (let i = 0; i < skus.length; i += 100) {
       progresso('Lendo custos e margens na planilha (' + Math.min(i + 100, skus.length) + ' de ' + skus.length + ' SKUs)…', 60 + 30 * i / skus.length);
@@ -84,7 +88,7 @@ async function buscar(){
     const falhas = Object.entries(imp.erros || {}).map(([c, e]) => c + ': ' + e);
     FILTRO = {de, ate, enviar, etapa: enviar ? $('vEtapa').value : 'todos', prazo: enviar ? $('vPrazo').value : '', expira_horas: enviar && $('vEExpira').value !== '' ? Number($('vEExpira').value) : null};
     PERIODO = de === ate ? de.split('-').reverse().join('/') : de.split('-').reverse().join('/') + ' a ' + ate.split('-').reverse().join('/'); DIA = ate;
-    if (enviar) PERIODO = 'A enviar hoje (pedidos de ' + PERIODO + ')';
+    if (enviar) PERIODO = (DIRETO ? (FILTRO.prazo === 'proximos' ? 'Próximos dias' : FILTRO.prazo === 'hoje' ? 'Envios de hoje' : 'Atrasadas') + ' (' : 'A enviar hoje (pedidos de ') + PERIODO + ')';
     progresso('Calculando o lucro…', 95);
     await recalcular();
     aba = 'mogilar'; sub = 'a_enviar'; CLASSES.clear(); UPF.clear(); busca = ''; $('vBusca').value = ''; $('vExpira').value = '';
@@ -94,7 +98,7 @@ async function buscar(){
     if (falhas.length && !$('vImposto').value) mensagem('Não consegui ler o imposto da planilha (' + falhas.join(' · ') + '). As vendas dessa conta ficam "Sem dados" até você digitar o imposto no campo.', 'erro');
     $('vResultado').scrollIntoView({behavior: 'smooth'});
   } catch (err) { progresso(null); mensagem(err.message, 'erro'); }
-  $('vEnviar').disabled = false;
+  travarBusca(false);
 }
 // cadastro da planilha + o que foi digitado na tela (custo e margem mínima valem para o SKU inteiro)
 function cadastroEfetivo(){
@@ -283,7 +287,8 @@ function resumoEnvio(){
   const faltas = new Map();
   for (const r of LINHAS) if (r.classe === 'sem_dados') for (const f of String(r.pendencias || 'motivo não informado').split(',')) { const k = f.trim() || 'motivo não informado'; faltas.set(k, (faltas.get(k) || 0) + 1); }
   const semDados = faltas.size ? ' Sem dados para calcular (linhas): ' + [...faltas].sort((a, b) => b[1] - a[1]).map(([k, v]) => k + ' ' + v).join(' · ') + '.' : '';
-  p.textContent = pedidos.size + ' pedido(s) esperando envio, por situação no Mercado Livre: ' + [...por].sort((a, b) => b[1].size - a[1].size).map(([k, v]) => k + ' ' + v.size).join(' · ') + '. (Um pedido com vários produtos aparece em várias linhas abaixo.)' + semDados;
+  const semPrazo = DIRETO ? new Set(LINHAS.filter(r => !r.limite_envio).map(r => r.conta + '|' + r.pedido)).size : 0;
+  p.textContent = (DIRETO ? NOME_LISTA[FILTRO.prazo] + '. ' : '') + pedidos.size + ' pedido(s) esperando envio, por situação no Mercado Livre: ' + [...por].sort((a, b) => b[1].size - a[1].size).map(([k, v]) => k + ' ' + v.size).join(' · ') + '. (Um pedido com vários produtos aparece em várias linhas abaixo.)' + semDados + (semPrazo ? ' ' + semPrazo + ' pedido(s) sem prazo informado pelo Mercado Livre (por exemplo, entrega a combinar) entram nas duas listas: confira no Mercado Livre.' : '');
 }
 function desenhar(){
   resumoEnvio();
@@ -326,9 +331,9 @@ function desenhar(){
   const sel = LINHAS.filter(r => SEL.has(r._i) && selecionavel(r));
   { const n = new Set(LINHAS.filter(r => SEL.has(r._i)).map(r => r.conta + '|' + r.mlb)).size; $('vSku').disabled = !n; $('vPausar').disabled = !n; $('vSku').textContent = 'Trocar pelo SKU novo (' + n + ')'; $('vPausar').textContent = 'Pausar anúncios selecionados (' + n + ')'; }
   { const nE = LINHAS.filter(r => SEL.has(r._i)).length;
-    $('vEtqGerar').disabled = !nE; $('vEtqGerada').disabled = !nE; $('vEtqCancelada').disabled = !nE;
-    $('vEtqGerar').textContent = 'Gerar etiqueta 40×40 (' + nE + ')'; $('vEtqGerada').textContent = 'Marcar etiqueta gerada (' + nE + ')'; $('vEtqCancelada').textContent = 'Marcar etiqueta cancelada (' + nE + ')'; }
-  $('vPreco').disabled = !sel.length; $('vPreco').textContent = 'Atualizar preço no anúncio — ML e Shopee (' + sel.length + ')';
+    $('vEtqGerar').disabled = !nE; $('vEtqGerar40').disabled = !nE; $('vEtqGerada').disabled = !nE; $('vEtqCancelada').disabled = !nE;
+    $('vEtqGerar').textContent = 'Gerar etiqueta 60×40 (' + nE + ')'; $('vEtqGerar40').textContent = 'Gerar etiqueta 40×40 (' + nE + ')'; $('vEtqGerada').textContent = 'Marcar etiqueta gerada (' + nE + ')'; $('vEtqCancelada').textContent = 'Marcar etiqueta cancelada (' + nE + ')'; }
+  $('vPreco').disabled = !sel.length; $('vPreco').textContent = 'Atualizar preço no ' + (DIRETO ? 'Mercado Livre' : 'anúncio — ML e Shopee') + ' (' + sel.length + ')';
   { // explica por que marcadas não entram no preço (nada some em silêncio)
     const m = LINHAS.filter(r => SEL.has(r._i)); let ja = 0, calc = 0, bloq = 0, sem = 0;
     for (const r of m) { if (selecionavel(r)) continue; const i = infoDe(r); if (!precisaPreco(r)) sem++; else if (!i) calc++; else if (i.acao === 'ok') ja++; else bloq++; }
@@ -347,11 +352,11 @@ function desenhar(){
 function cabecalho(){
   const t = (txt, cls, dica) => el('th', {class: cls || '', title: dica || ''}, txt);
   const cols = [];
-  cols.push(el('th', {class:'chk', title:'Marcar as vendas: vale para baixar em Excel, atualizar o preço (só as que podem) e a lista “Não enviar” (só as que ainda serão enviadas)'}, Object.assign(el('input', {type:'checkbox', id:'vTodosSel', title:'Marcar/desmarcar tudo que está na tela'}), {onchange: e => { visiveis().forEach(r => { if (e.target.checked) SEL.add(r._i); else SEL.delete(r._i); }); desenhar(); }})), t('Situação'), t('UpSeller', '', 'OK = esta venda está na lista que você colou do UpSeller'), t('OK etiqueta', '', 'Gerada = você já marcou que a etiqueta deste pedido foi gerada (não precisa gerar de novo). Cancelada = a etiqueta foi cancelada. Vem da aba Etiquetas da planilha.'), t('Prejuízo / deixou de ganhar', 'n', 'Prejuízo (vermelho) ou quanto deixou de ganhar para chegar na margem mínima'), t('Conta'), t('Pedido'), t('Nº do envio', '', 'Número do envio (o #4841… do Mercado Livre) e número da venda no Mercado Livre. Qualquer um deles funciona na busca.'), t('SKU'), t('Status do envio'), t('MLB'), t('Produto'),
+  cols.push(el('th', {class:'chk', title:'Marcar as vendas: vale para baixar em Excel, atualizar o preço (só as que podem) e a lista “Não enviar” (só as que ainda serão enviadas)'}, Object.assign(el('input', {type:'checkbox', id:'vTodosSel', title:'Marcar/desmarcar tudo que está na tela'}), {onchange: e => { visiveis().forEach(r => { if (e.target.checked) SEL.add(r._i); else SEL.delete(r._i); }); desenhar(); }})), t('Situação'), DIRETO ? null : t('UpSeller', '', 'OK = esta venda está na lista que você colou do UpSeller'), t('OK etiqueta', '', 'Gerada = você já marcou que a etiqueta deste pedido foi gerada (não precisa gerar de novo). Cancelada = a etiqueta foi cancelada. Vem da aba Etiquetas da planilha.'), t('Prejuízo / deixou de ganhar', 'n', 'Prejuízo (vermelho) ou quanto deixou de ganhar para chegar na margem mínima'), t('Conta'), t('Pedido'), t('Nº do envio', '', 'Número do envio (o #4841… do Mercado Livre) e número da venda no Mercado Livre. Qualquer um deles funciona na busca.'), t('SKU'), t('Status do envio'), t('MLB'), t('Produto'),
     t('Qtd', 'n'), t('Venda', 'n'), t('Tarifa', 'n', 'Mercado Livre: tarifa de venda. Shopee: venda − o que a Shopee vai pagar (comissão, taxa de serviço, cupom da loja e frete)'), t('Frete', 'n', 'Digite para corrigir o frete desta venda (só nesta tela)'), t('Imposto', 'n'), t('Custo unit.', 'n', 'Digite para corrigir ou preencher (vale para o SKU todo, só nesta tela)'), t('Lucro', 'n'), t('Margem', 'n'),
     t('Margem mínima', 'n', 'Digite para corrigir ou preencher (vale para o SKU todo, só nesta tela)'), t('Preço no anúncio', 'n'), t('Preço necessário', 'n', 'Preço do anúncio para atingir a margem mínima, com tarifa e frete reais'),
     t('Envio'));
-  $('vCab').replaceChildren(...cols);
+  $('vCab').replaceChildren(...cols.filter(Boolean));
 }
 function campoEditavel(r, campo){
   const k = chaveSku(r), editado = OVR[k] && OVR[k][campo] !== undefined;
@@ -462,7 +467,7 @@ async function marcarEtiqueta(situacao){
 $('vEtqGerada').onclick = () => marcarEtiqueta('GERADA');
 $('vEtqCancelada').onclick = () => marcarEtiqueta('CANCELADA');
 
-// ---------- etiqueta 60 x 40 mm para impressora térmica Zebra (ZPL) ----------
+// ---------- etiqueta de produção 60 x 40 ou 40 x 40 mm para impressora térmica Zebra (ZPL) ----------
 const MAX_ITENS_ETQ = 6, FATOR_LARG = 0.55;     // largura de um caractere ≈ 0,55 × altura (a fonte da Zebra é estreita; o cálculo é conservador para o SKU nunca passar da borda)
 function quebraSku(t){
   const meio = Math.floor(t.length / 2); let melhor = meio;
@@ -473,8 +478,8 @@ function quebraEm3(t){                           // 3 pedaços parecidos, cortan
   const [a, resto] = (() => { const alvo = Math.round(t.length / 3); for (let d = 0; d < 6; d++) for (const p of [alvo - d, alvo + d]) if (p > 0 && p < t.length && /[_\- .]/.test(t[p - 1])) return [t.slice(0, p), t.slice(p)]; return [t.slice(0, alvo), t.slice(alvo)]; })();
   return [a, ...quebraSku(resto)];
 }
-function layoutEtiqueta(itens, dpi){             // 60 mm de largura × 40 mm de altura (era 40 × 40 até 28/12/2026)
-  const dpmm = dpi / 25.4, W = Math.round(60 * dpmm), H = Math.round(40 * dpmm), m = Math.round(2 * dpmm), n = itens.length, usoW = W - 2 * m, usoH = H - 2 * m, ops = [];
+function layoutEtiqueta(itens, dpi, larg = 60){  // 60 (padrão) ou 40 mm de largura × 40 mm de altura
+  const dpmm = dpi / 25.4, W = Math.round(larg * dpmm), H = Math.round(40 * dpmm), m = Math.round(2 * dpmm), n = itens.length, usoW = W - 2 * m, usoH = H - 2 * m, ops = [];
   const ajusta = (txt, larg, hMax) => {            // maior altura de letra em que o SKU cabe em 1 linha; se ficar pequeno, tenta 2 linhas
     const h1 = Math.min(hMax, larg / (txt.length * FATOR_LARG));
     if (h1 >= hMax * 0.5 || txt.length <= 6) return {partes: [txt], h: Math.max(10, h1)};
@@ -493,7 +498,11 @@ function layoutEtiqueta(itens, dpi){             // 60 mm de largura × 40 mm de
     a.partes.forEach((t, k) => ops.push({t: 'texto', txt: t, x: m, y: y0 + (bh - a.h * a.partes.length) / 2 + k * a.h, h: a.h, w: a.h * 0.5, larg: disp}));
     ops.push({t: 'qtd', txt: qt, x: W - m - qW, y: y0 + (bh - hq) / 2, h: hq, w: hq * 0.5, larg: qW, alinha: 'R'});
   };
-  if (n === 1) linhaProduto(itens[0], m, usoH, 0.3, 0.6);
+  if (n === 1 && larg === 40) {                     // quadrada: SKU em cima, na largura toda, e a quantidade enorme embaixo
+    const it = itens[0], hSku = usoH * 0.5, a = ajusta(limpa(it.sku), usoW, hSku), qt = 'x' + it.qtd, hq = usoH * 0.42;
+    a.partes.forEach((t, k) => ops.push({t: 'texto', txt: t, x: m, y: m + (hSku - a.h * a.partes.length) / 2 + k * a.h, h: a.h, w: a.h * 0.5, larg: usoW}));
+    ops.push({t: 'qtd', txt: qt, x: m, y: m + usoH * 0.56, h: hq, w: hq * 0.5, larg: usoW, alinha: 'C'});
+  } else if (n === 1) linhaProduto(itens[0], m, usoH, 0.3, 0.6);
   else {
     const bh = usoH / n;
     itens.forEach((it, i) => { linhaProduto(it, m + i * bh, bh, 0.26, 0.82); if (i > 0) ops.push({t: 'linha', x: m, y: m + i * bh, larg: usoW}); });
@@ -502,8 +511,8 @@ function layoutEtiqueta(itens, dpi){             // 60 mm de largura × 40 mm de
 }
 // A etiqueta é desenhada no navegador (1 ponto da tela = 1 ponto da Zebra) e vai para a impressora como IMAGEM (^GFA).
 // Assim sai exatamente o que aparece na prévia, com qualquer caractere (acentos, Ç, símbolos): a fonte da Zebra não tem todos e simplesmente pulava os que não conhecia.
-function canvasEtiqueta(itens, dpi){
-  const {W, H, ops} = layoutEtiqueta(itens, dpi), c = el('canvas', {width: W, height: H, class: 'etq-prev'}), x = c.getContext('2d');
+function canvasEtiqueta(itens, dpi, larg = 60){
+  const {W, H, ops} = layoutEtiqueta(itens, dpi, larg), c = el('canvas', {width: W, height: H, class: 'etq-prev' + (larg === 40 ? ' etq-40' : '')}), x = c.getContext('2d');
   x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.fillStyle = '#000'; x.textBaseline = 'top';
   for (const o of ops) {
     if (o.t === 'linha') x.fillRect(o.x, o.y, o.larg, 2);
@@ -524,7 +533,6 @@ function zplDoCanvas(c){
   }
   return '^XA^PW' + W + '^LL' + H + '^LH0,0\n^FO0,0^GFA,' + bpl * H + ',' + bpl * H + ',' + bpl + ',' + hex.join('\n') + '^FS\n^PQ1,0,1,N\n^XZ\n';
 }
-const zplEtiqueta = (itens, dpi) => zplDoCanvas(canvasEtiqueta(itens, dpi));
 function etiquetasDosMarcados(){
   const por = new Map();
   for (const r of LINHAS) if (SEL.has(r._i)) {
@@ -538,22 +546,26 @@ function etiquetasDosMarcados(){
   }
   return etqs;
 }
-let ZPL_ATUAL = '';
+let ZPL_ATUAL = '', ETQ_TELAS = [];
+const tamanhoEtq = () => Number($('vEtqTam').value);
 function desenharEtiquetas(){
   const dpi = Number($('vEtqDpi').value), etqs = etiquetasDosMarcados();
-  const telas = etqs.map(e => canvasEtiqueta(e, dpi));
+  const larg = tamanhoEtq(), telas = ETQ_TELAS = etqs.map(e => canvasEtiqueta(e, dpi, larg));
   ZPL_ATUAL = telas.map(zplDoCanvas).join('');
-  $('vEtqRes').textContent = etqs.length + ' etiqueta(s) de 60 × 40 mm para ' + SEL.size + ' venda(s) marcada(s).' + (etqs.some(e => e.length > 1) ? ' Vendas com mais de um produto saem numa etiqueta só, com o tamanho adaptado.' : '');
+  $('vEtqRes').textContent = etqs.length + ' etiqueta(s) de ' + larg + ' × 40 mm para ' + SEL.size + ' venda(s) marcada(s).' + (etqs.some(e => e.length > 1) ? ' Vendas com mais de um produto saem numa etiqueta só, com o tamanho adaptado.' : '');
   $('vEtqPrev').replaceChildren(...telas);
 }
 const minimizarEtq = min => { $('vEtqCorpo').hidden = min; $('vEtqMin').textContent = min ? 'Mostrar' : 'Minimizar'; $('vEtqMin').title = min ? 'Mostrar as etiquetas de novo' : 'Esconder as etiquetas sem perder o que foi gerado'; };
 $('vEtqMin').onclick = () => minimizarEtq(!$('vEtqCorpo').hidden);
 $('vEtqX').onclick = () => { $('vPainelEtq').hidden = true; };
-$('vEtqGerar').onclick = () => { if (!SEL.size) return; $('vPainelEtq').hidden = false; minimizarEtq(false); desenharEtiquetas(); $('vPainelEtq').scrollIntoView({behavior: 'smooth', block: 'center'}); };
-$('vEtqDpi').onchange = desenharEtiquetas;
+const abrirEtiquetas = larg => { if (!SEL.size) return; $('vEtqTam').value = String(larg); $('vPainelEtq').hidden = false; minimizarEtq(false); desenharEtiquetas(); $('vPainelEtq').scrollIntoView({behavior: 'smooth', block: 'center'}); };
+$('vEtqGerar').onclick = () => abrirEtiquetas(60);
+$('vEtqGerar40').onclick = () => abrirEtiquetas(40);
+$('vEtqDpi').onchange = $('vEtqTam').onchange = desenharEtiquetas;
+$('vEtqImprimir').onclick = () => imprimirTelas(ETQ_TELAS, 'imp-' + tamanhoEtq() + 'x40', 'Etiqueta de produção');
 $('vEtqFechar').onclick = () => { $('vPainelEtq').hidden = true; };
 $('vEtqBaixar').onclick = () => {
-  const a = el('a', {href: URL.createObjectURL(new Blob([ZPL_ATUAL], {type: 'text/plain'})), download: 'etiquetas-60x40-' + dataIso(new Date()) + '.zpl'});
+  const a = el('a', {href: URL.createObjectURL(new Blob([ZPL_ATUAL], {type: 'text/plain'})), download: 'etiquetas-' + tamanhoEtq() + 'x40-' + dataIso(new Date()) + '.zpl'});
   document.body.append(a); a.click(); a.remove();
 };
 $('vEtqCopiar').onclick = async () => { try { await navigator.clipboard.writeText(ZPL_ATUAL); mensagem('Código ZPL copiado. Cole no programa da Zebra ou no visualizador de ZPL.', 'ok'); } catch (e) { mensagem('Não consegui copiar. Use “Baixar arquivo .zpl”.', 'erro'); } };
@@ -578,7 +590,7 @@ function linha(r){
     el('td', {}, el('span', {class:'tag v-' + r.classe, title: r.pendencias ? 'Falta: ' + r.pendencias : (r.meta_origem === 'padrão' ? 'Usou a margem mínima padrão (produto sem margem na planilha)' : '')}, ROT[r.classe]),
       r.classe_venda ? el('div', {class:'mlbs', title: 'Soma dos ' + r.itens_venda + ' itens da venda (o frete é repartido entre eles, por isso o item sozinho engana)'}, 'Venda inteira: ' + ROT[r.classe_venda] + ' · ' + brl(r.lucro_venda) + ' (' + pct(r.margem_venda) + ')') : '',
       r.classe_item ? el('div', {class:'mlbs', title: 'Sozinho este item daria ' + ROT[r.classe_item] + ', mas a venda inteira fecha dentro da margem, então não é prejuízo.'}, 'Item sozinho: ' + ROT[r.classe_item]) : ''),
-    el('td', {}, ups),
+    DIRETO ? null : el('td', {}, ups),
     el('td', {}, celulaEtiqueta(r)),
     el('td', {class: 'n ' + (r.perda_tipo === 'prejuizo' ? 'neg' : '')}, r.perda ? el('span', {}, brl(r.perda), el('div', {class:'mlbs'}, r.perda_tipo === 'prejuizo' ? 'prejuízo' : 'deixou de ganhar')) : '—'),
     el('td', {}, r.conta), el('td', {}, el('span', {class:'pedido-n'}, r.pedido, botaoCopiar(r.pedido)), el('div', {class:'mlbs'}, r.data), soUps(r) ? el('div', {}, el('span', {class:'tag v-abaixo', title:'Este pedido está no UpSeller e a busca não o tinha trazido; foi buscado no Mercado Livre pelo número'}, 'só no UpSeller')) : ''),
@@ -782,7 +794,11 @@ $('vBaixarNao').onclick = () => baixar('nao_enviar', $('vBaixarNao'));
 $('vBaixarDia').onclick = () => baixar('dia', $('vBaixarDia'));
 $('vBaixarSel').onclick = () => baixar('selecionadas', $('vBaixarSel'));
 $('vBaixarNeg').onclick = () => baixar('prejuizo', $('vBaixarNeg'));
-$('vEnviar').onclick = () => buscar();
+if (DIRETO) {
+  const buscarLista = prazo => { $('vPrazo').value = prazo; buscar(); };
+  $('vAtrasadas').onclick = () => buscarLista($('vComHoje').checked ? 'hoje' : 'atrasadas');
+  $('vProximos').onclick = () => buscarLista('proximos');
+} else $('vEnviar').onclick = () => buscar();
 
 // ---------- resumo do que ficou para fazer na mão ----------
 function pendenciasManuais(){
@@ -974,11 +990,14 @@ $('vAvisoBaixar').onclick = () => {
   document.body.append(a); a.click(); a.remove();
 };
 $('vAvisoCopiar').onclick = async () => { try { await navigator.clipboard.writeText(AVISO_TELAS.map(zplDoCanvas).join('')); mensagem('Código ZPL das etiquetas de aviso copiado.', 'ok'); } catch (e) { mensagem('Não consegui copiar. Use “Baixar arquivo .zpl”.', 'erro'); } };
-$('vAvisoImprimir').onclick = () => {
+// impressão pelo navegador: uma imagem por página, no tamanho da classe (@page em app.css)
+function imprimirTelas(telas, classe, alt){
   let imp = $('vAvisoImp'); if (!imp) { imp = el('div', {id: 'vAvisoImp'}); document.body.append(imp); }
-  imp.replaceChildren(...AVISO_TELAS.map(c => el('img', {src: c.toDataURL('image/png'), alt: 'Etiqueta de aviso'})));
+  imp.className = classe;
+  imp.replaceChildren(...telas.map(c => el('img', {src: c.toDataURL('image/png'), alt})));
   document.body.classList.add('imprimindo-aviso');
   const fim = () => { document.body.classList.remove('imprimindo-aviso'); window.removeEventListener('afterprint', fim); };
   window.addEventListener('afterprint', fim);
   setTimeout(() => window.print(), 50);
-};
+}
+$('vAvisoImprimir').onclick = () => imprimirTelas(AVISO_TELAS, '', 'Etiqueta de aviso');

@@ -495,7 +495,7 @@ def _grupo_envio(logistica, status):
     return 'enviado' if str(status or '').lower() in FINAIS_ENVIO else 'a_enviar'
 
 
-def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None):
+def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None, atraso_antes=None):
     """{'frete', 'logistica', 'status_envio', 'divisor', 'erro'} do envio de um pedido."""
     env = (ped.get('shipping') or {}).get('id')
     if not env and ped.get('id'):                  # a busca às vezes vem sem o envio: confere no pedido completo antes de desistir
@@ -519,7 +519,7 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
     except RuntimeError as exc:
         saida['erro'] = 'Envio não consultado (%s)' % str(exc)[:40]
     if somente_a_enviar:
-        if _motivo_fora(saida, etapa, vence_ate, vence_apos, expira_ate):
+        if _motivo_fora(saida, etapa, vence_ate, vence_apos, expira_ate, atraso_antes):
             saida['pular'] = True                   # já enviado, Full ou fora da etapa escolhida: não entra na lista, então nem consulta o frete
             return saida
     try:
@@ -597,13 +597,15 @@ def info_pack(tk, pack, cache=None):
     return info
 
 
-def _motivo_fora(saida, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None):
+def _motivo_fora(saida, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, atraso_antes=None):
     """Por que um envio NÃO entra na lista "a enviar" (texto simples), ou '' se entra. Mesma regra da busca."""
     st, sub, log = saida['status_envio'].lower(), saida['substatus'].lower(), saida['logistica']
     if log == 'fulfillment':
         return 'É do Full (o Mercado Livre envia); esta lista é só do que você despacha'
     if st in FINAIS_ENVIO:
         return 'O envio já está como "%s" (não espera mais despacho)' % rotulo_envio(saida['status_envio'], saida['substatus'])
+    if atraso_antes and saida['limite'] and saida['limite'] >= atraso_antes:       # "Atrasadas. Enviar" do ML: só conta o DIA do prazo; atrasa no dia seguinte (documentação de envios)
+        return 'O prazo de envio é %s/%s: ainda não está atrasada' % (saida['limite'][8:10], saida['limite'][5:7])
     permitidos = ETAPAS_ENVIO.get(etapa)
     if permitidos is not None and not ((st == 'ready_to_ship' and sub in permitidos) or (sub == 'buffered' and 'buffered' in permitidos)):     # aguardando (buffered) vem como status pending
         return 'Está em "%s", que fica fora da etapa escolhida na tela. Escolha "Todos os que esperam envio" na etapa para ver' % rotulo_envio(saida['status_envio'], saida['substatus'])
@@ -762,7 +764,7 @@ def _itens_dos_pedidos(conta, tk, ativos, envios):
     return itens
 
 
-def pedidos_financeiros(conta, inicio, fim, offset=0, limite=20, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None):
+def pedidos_financeiros(conta, inicio, fim, offset=0, limite=20, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, atraso_antes=None):
     """Uma página (até 20 pedidos pagos) com venda, tarifa e frete por item. Só leitura.
 
     Devolve {'itens': [...], 'total', 'proximo', 'concluido'}. Cada item: conta, pedido, data, mlb, sku, titulo,
@@ -783,7 +785,7 @@ def pedidos_financeiros(conta, inicio, fim, offset=0, limite=20, somente_a_envia
     ativos = [p for p in pedidos if str(p.get('status') or '') not in ('cancelled', 'invalid')]
     with ThreadPoolExecutor(max_workers=6) as ex:
         cache = {}
-        envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, somente_a_enviar, etapa, vence_ate, vence_apos, expira_ate, cache), ativos))
+        envios = list(ex.map(lambda p: _envio_do_pedido(tk, vendedor, p, somente_a_enviar, etapa, vence_ate, vence_apos, expira_ate, cache, atraso_antes), ativos))
     itens = _itens_dos_pedidos(conta, tk, ativos, envios)
     pag = dados.get('paging') or {}
     total = int(pag.get('total') or 0)

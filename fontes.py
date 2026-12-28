@@ -228,6 +228,28 @@ def _ml(tk, caminho, params=None):
     raise RuntimeError(str(ultimo))
 
 
+def _guardado(guarda, chave, ttl, ler):
+    """Resultado de `ler()` lembrado em `guarda` por `ttl` segundos (sem `guarda`, lê sempre). Falha e resposta vazia não são guardadas."""
+    if guarda is None:
+        return ler()
+    with _LOCK:
+        achado = guarda.get(chave)
+    if achado and time.monotonic() < achado[0]:
+        return achado[1]
+    valor = ler()
+    if valor is not None:
+        with _LOCK:
+            guarda[chave] = (time.monotonic() + ttl, valor)
+    return valor
+
+
+def limpar_guarda(guarda):
+    with _LOCK:
+        for k in [k for k, v in guarda.items() if time.monotonic() >= v[0]]:
+            del guarda[k]
+
+
+TTL_PRAZO, TTL_FRETE_ENVIO, TTL_PRECO = 1800, 6 * 3600, 600         # só na cópia das vendas (espelho.py)
 _MULTI_403 = [None]         # quando o ML recusou (403) a leitura em lote /items?ids=…; por um tempo lemos um a um
 MULTI_403_PAUSA_S = 600
 
@@ -505,8 +527,8 @@ def _por_limite(saida, prazos):
     saida['limite_dt'] = lim[:29] if _re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', lim) else ''      # para o filtro "expira em X horas"
 
 
-def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None, atraso_antes=None):
-    """{'frete', 'logistica', 'status_envio', 'divisor', 'erro'} do envio de um pedido."""
+def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None, atraso_antes=None, guarda=None):
+    """{'frete', 'logistica', 'status_envio', 'divisor', 'erro'} do envio de um pedido. `guarda`: lembra prazo e frete entre leituras (a situação do envio é sempre lida)."""
     env = (ped.get('shipping') or {}).get('id')
     if not env and ped.get('id'):                  # a busca às vezes vem sem o envio: confere no pedido completo antes de desistir
         try:
@@ -528,7 +550,7 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
         saida['erro'] = 'Envio não consultado (%s)' % str(exc)[:40]
     if not saida['limite'] and saida['status_envio'] and not _motivo_fora(saida, etapa if somente_a_enviar else 'todos'):      # o /shipments/{id} nem sempre traz o prazo: ele fica em /lead_time (só pergunta dos que podem entrar na lista)
         try:
-            _por_limite(saida, _ml(tk, '/shipments/%s/lead_time' % env))
+            _por_limite(saida, _guardado(guarda, 'prazo %s %s' % (env, saida['substatus']), TTL_PRAZO, lambda: _ml(tk, '/shipments/%s/lead_time' % env)))
         except RuntimeError:
             pass                                    # sem prazo conhecido: a tela avisa
     if somente_a_enviar:
@@ -536,7 +558,7 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
             saida['pular'] = True                   # já enviado, Full ou fora da etapa escolhida: não entra na lista, então nem consulta o frete
             return saida
     try:
-        saida['frete'] = _frete_vendedor(_ml(tk, '/shipments/%s/costs' % env), vendedor)
+        saida['frete'] = _guardado(guarda, 'frete %s' % env, TTL_FRETE_ENVIO, lambda: _frete_vendedor(_ml(tk, '/shipments/%s/costs' % env), vendedor))
         if saida['frete'] is None:
             saida['erro'] = saida['erro'] or 'Frete não informado pelo Mercado Livre'
     except RuntimeError as exc:
@@ -725,19 +747,39 @@ def diagnosticar_pedido(conta, pedido, etapa='todos', vence_ate=None, vence_apos
     return saida
 
 
-def _itens_dos_pedidos(conta, tk, ativos, envios):
-    """Linhas (uma por item) com venda, tarifa, frete e envio, a partir dos pedidos e dos envios já lidos."""
-    precos_ml = {}
-    mlbs = sorted({str((r.get('item') or {}).get('id') or '') for p in ativos for r in (p.get('order_items') or []) if isinstance(r, dict)})
-    mlbs = [m for m in mlbs if _MLB.match(m)]
-    for i in range(0, len(mlbs), 20):              # preço atual dos anúncios (só para mostrar na tela; falha não vira zero)
+def _precos_dos_anuncios(tk, mlbs, guarda=None):
+    """{mlb: preço atual} (só para mostrar na tela; falha não vira zero, só não aparece)."""
+    precos, faltam = {}, []
+    for m in mlbs:
+        achado = guarda.get('preco ' + m) if guarda is not None else None
+        if achado and time.monotonic() < achado[0]:
+            precos[m] = achado[1]
+        else:
+            faltam.append(m)
+
+    def lote(ids):
+        lidos = {}
         try:
-            for x in itens_lote(tk, mlbs[i:i + 20], 'id,price') or []:
+            for x in itens_lote(tk, ids, 'id,price') or []:
                 corpo = x.get('body') if isinstance(x, dict) else None
                 if isinstance(corpo, dict) and _numero(corpo.get('price')) is not None:
-                    precos_ml[str(corpo.get('id'))] = round(_numero(corpo['price']), 2)
+                    lidos[str(corpo.get('id'))] = round(_numero(corpo['price']), 2)
         except (RuntimeError, ValueError):
             pass
+        return lidos
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for lidos in ex.map(lote, [faltam[i:i + 20] for i in range(0, len(faltam), 20)]):
+            precos.update(lidos)
+            if guarda is not None:
+                with _LOCK:
+                    guarda.update({'preco ' + m: (time.monotonic() + TTL_PRECO, v) for m, v in lidos.items()})
+    return precos
+
+
+def _itens_dos_pedidos(conta, tk, ativos, envios, guarda=None):
+    """Linhas (uma por item) com venda, tarifa, frete e envio, a partir dos pedidos e dos envios já lidos."""
+    mlbs = sorted({str((r.get('item') or {}).get('id') or '') for p in ativos for r in (p.get('order_items') or []) if isinstance(r, dict)})
+    precos_ml = _precos_dos_anuncios(tk, [m for m in mlbs if _MLB.match(m)], guarda)
     itens = []
     for ped, env in zip(ativos, envios):
         if env.get('pular'):

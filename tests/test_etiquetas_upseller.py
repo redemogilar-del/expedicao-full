@@ -91,6 +91,13 @@ class TestLeitura(unittest.TestCase):
         self.assertEqual(etiquetas.sku_legivel('Cadеira'), 'Cadeira')         # "е" cirílico
         self.assertEqual(etiquetas.grupo_do_sku('VP4O_40m2'), 'VP')
 
+    def test_sku_com_parenteses_colados_nao_vira_variacao(self):
+        i = etiquetas._item('K!T_C0NDU!T£_3.4p0l_1Om_(10un_CX_LUZ_PT4.2) / Kit Conduíte', 1)
+        self.assertEqual(i['sku'], 'KIT_CONDUITE_3.4pol_10m_10un_CX_LUZ_PT4.2')
+        self.assertEqual(i['variacao'], '')
+        j = etiquetas._item('VP4O_15m2 (Mantatec Vp50) / Tecido', 1)           # variação com espaço continua separada
+        self.assertEqual((j['sku'], j['variacao']), ('VP40_15m2', 'Mantatec Vp50'))
+
     def test_conta_pelo_remetente(self):
         self.assertEqual(etiquetas.conta_do_remetente('MOGICOR DISTRIBUIDORA LTD #1259113738\nAvenida X'), 'ML44')
         self.assertEqual(etiquetas.conta_do_remetente('VEDAPRO DISTRIBUIDORA EIR #201547462\n'), 'ML19')

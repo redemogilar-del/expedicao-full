@@ -118,7 +118,7 @@ function iaAprendizadoEsquecer_(b) {
 
 // ---------- regras por SKU (planilha "Atualizar Preco ML 44"), SOMENTE LEITURA ----------
 // Mesma leitura do conhecimento_sku.gs, mas por aqui, que já usa a senha do ML Hub. A conta dona deste script precisa enxergar a planilha.
-var IA_PLANILHA_REGRAS_ = '13o8vSBhBSlFcwMtvabwe9zYUadS_XUGiweQm0bqWt7I';
+var IA_PLANILHA_REGRAS_ = '1Fx0bAHkrwqOcG7ltSVQMJ88cthCA0yrEeGqJcB8zL2Y';   // Atualizar Preco ML 19 (a do ML 44 levava mais de 2 min para abrir)
 
 function iaConhN_(s) {
   return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();

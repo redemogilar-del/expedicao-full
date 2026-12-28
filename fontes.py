@@ -464,6 +464,8 @@ def _frete_vendedor(dados, vendedor):
 def rotulo_envio(status, substatus=''):
     """Situação do envio em palavras da expedição (Gerar NF, Gerar etiqueta…). Desconhecido aparece como veio do ML, sem inventar."""
     st, sub = str(status or '').lower(), str(substatus or '').lower()
+    if sub == 'buffered':                       # venda com data de envio marcada pelo ML para mais adiante
+        return 'Aguardando o ML liberar a etiqueta'
     if st == 'delivered':
         return 'Entregue'
     if st in ('shipped', 'in_transit', 'out_for_delivery'):
@@ -495,6 +497,14 @@ def _grupo_envio(logistica, status):
     return 'enviado' if str(status or '').lower() in FINAIS_ENVIO else 'a_enviar'
 
 
+def _por_limite(saida, prazos):
+    """Prazo para despachar (`estimated_handling_limit`, o "Expira em" do UpSeller) em `limite` (dia) e `limite_dt` (com hora)."""
+    lim = prazos.get('estimated_handling_limit') if isinstance(prazos, dict) else None
+    lim = str((lim or {}).get('date') or '') if isinstance(lim, dict) else ''
+    saida['limite'] = lim[:10] if _re.match(r'^\d{4}-\d{2}-\d{2}', lim) else ''
+    saida['limite_dt'] = lim[:29] if _re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', lim) else ''      # para o filtro "expira em X horas"
+
+
 def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', vence_ate=None, vence_apos=None, expira_ate=None, cache=None, atraso_antes=None):
     """{'frete', 'logistica', 'status_envio', 'divisor', 'erro'} do envio de um pedido."""
     env = (ped.get('shipping') or {}).get('id')
@@ -513,11 +523,14 @@ def _envio_do_pedido(tk, vendedor, ped, somente_a_enviar=False, etapa='todos', v
             saida['status_envio'] = str(sh.get('status') or '')
             saida['substatus'] = str(sh.get('substatus') or '')
             saida['logistica'] = str(sh.get('logistic_type') or (sh.get('logistic') or {}).get('type') or '')
-            lim = ((sh.get('lead_time') or {}).get('estimated_handling_limit') or {}).get('date')     # prazo para despachar (o "Expira em" do UpSeller)
-            saida['limite'] = str(lim or '')[:10] if _re.match(r'^\d{4}-\d{2}-\d{2}', str(lim or '')) else ''
-            saida['limite_dt'] = str(lim)[:29] if saida['limite'] and _re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', str(lim)) else ''      # prazo com hora (para o filtro "expira em X horas")
+            _por_limite(saida, sh.get('lead_time') or sh.get('shipping_option'))
     except RuntimeError as exc:
         saida['erro'] = 'Envio não consultado (%s)' % str(exc)[:40]
+    if not saida['limite'] and saida['status_envio'] and not _motivo_fora(saida, etapa if somente_a_enviar else 'todos'):      # o /shipments/{id} nem sempre traz o prazo: ele fica em /lead_time (só pergunta dos que podem entrar na lista)
+        try:
+            _por_limite(saida, _ml(tk, '/shipments/%s/lead_time' % env))
+        except RuntimeError:
+            pass                                    # sem prazo conhecido: a tela avisa
     if somente_a_enviar:
         if _motivo_fora(saida, etapa, vence_ate, vence_apos, expira_ate, atraso_antes):
             saida['pular'] = True                   # já enviado, Full ou fora da etapa escolhida: não entra na lista, então nem consulta o frete
@@ -604,6 +617,8 @@ def _motivo_fora(saida, etapa='todos', vence_ate=None, vence_apos=None, expira_a
         return 'É do Full (o Mercado Livre envia); esta lista é só do que você despacha'
     if st in FINAIS_ENVIO:
         return 'O envio já está como "%s" (não espera mais despacho)' % rotulo_envio(saida['status_envio'], saida['substatus'])
+    if sub == 'buffered' and (atraso_antes or (vence_ate and not saida['limite'])):      # o ML ainda não liberou a etiqueta: não está atrasada nem é de hoje
+        return 'O Mercado Livre ainda não liberou a etiqueta desta venda (lista "Próximos dias")'
     if atraso_antes and saida['limite'] and saida['limite'] >= atraso_antes:       # "Atrasadas. Enviar" do ML: só conta o DIA do prazo; atrasa no dia seguinte (documentação de envios)
         return 'O prazo de envio é %s/%s: ainda não está atrasada' % (saida['limite'][8:10], saida['limite'][5:7])
     permitidos = ETAPAS_ENVIO.get(etapa)

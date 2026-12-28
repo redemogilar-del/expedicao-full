@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block titulo %}Bipar — Expedição Mogilar{% endblock %}
+{% block cabeca %}<link rel="manifest" href="{{ url_for('static', filename='bipar.webmanifest') }}"><meta name="theme-color" content="#1f3a5f"><link rel="apple-touch-icon" href="{{ url_for('static', filename='bipar-192.png') }}"><meta name="apple-mobile-web-app-title" content="Bipar">{% endblock %}
+{% block corpo %}
+<h1>Bipar etiqueta</h1>
+{% if not banco_ligado %}<p class="aviso erro" role="alert">O banco de dados ainda não está ligado: o bipe não funciona até lá.</p>{% endif %}
+<div class="bp-modos" role="radiogroup" aria-label="O que o bipe faz">
+  <label><input type="radio" name="bModo" value="embalar" checked><span>Embalar</span></label>
+  <label><input type="radio" name="bModo" value="coleta"><span>Entregar na coleta</span></label>
+  <label><input type="radio" name="bModo" value="consultar"><span>Só consultar</span></label>
+</div>
+<p id="bDica" class="suave"></p>
+<div class="ex-campos">
+  <label>Seu nome<input type="text" id="bQuem" maxlength="80" autocomplete="name"></label>
+  <form id="bForm" class="bp-form"><label>Código da etiqueta<input type="text" id="bCodigo" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text"></label><button type="submit" class="primario">Conferir</button></form>
+</div>
+<div class="barra"><button type="button" id="bCamera" class="sec">Usar a câmera</button><span id="bEstado" class="suave" role="status"></span></div>
+<video id="bVideo" class="bp-video" playsinline muted hidden></video>
+<section id="bRes" class="bp-res" aria-live="assertive" hidden></section>
+<section class="cartao" id="bUltCaixa" hidden><h2>Últimos bipes</h2><ul id="bUltimos" class="bp-ultimos"></ul></section>
+<p class="suave pequeno">No celular: abra esta página no navegador e use "Adicionar à tela inicial" para ela virar um aplicativo.</p>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='bipar.js') }}" id="bScript" data-zxing="{{ url_for('static', filename='zxing-0.21.3.min.js') }}"></script>{% endblock %}

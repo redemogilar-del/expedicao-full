@@ -5,6 +5,7 @@ Todo o processamento é feito a partir dos arquivos enviados pela pessoa; nada �
 e nada é alterado no Mercado Livre.
 """
 from concurrent.futures import ThreadPoolExecutor
+import base64
 from contextlib import nullcontext
 import json
 import logging
@@ -19,13 +20,16 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash
 
+import banco
 import envios
 import etiquetas
 import conhecimento
 import divididas
 import elisson
+import expedicao
 import fontes
 import precos
+import registro
 import reputacao
 import shopee
 import skus
@@ -50,7 +54,7 @@ app.config.update(
 USUARIO = os.environ.get('EXP_LOGIN_USER', '')
 SENHA_HASH = os.environ.get('EXP_LOGIN_PASSWORD_HASH', '')
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('vendas-ml', 'Vendas Mercado Livre', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True), ('reputacao', 'Reputação', True)]
+ABAS = [('envios', 'Envios Full', True), ('candidatos', 'Candidatos ao Full', True), ('vendas', 'Vendas do dia', True), ('vendas-ml', 'Vendas Mercado Livre', True), ('expedicao', 'Expedição ML', True), ('bipar', 'Bipar etiqueta', True), ('skus', 'Trocar SKU', True), ('perguntas', 'Perguntas', True), ('etiquetas', 'Etiquetas UpSeller', True), ('etiquetas-elisson', 'Etiquetas Elisson', True), ('reputacao', 'Reputação', True)]
 
 
 def _configurado():
@@ -1999,3 +2003,152 @@ def api_vendas_raio_x():
         return jsonify(ok=True, somente_leitura=True, **fontes.raio_x(conta, pedido, envio))
     except Exception as exc:
         return _erro_fonte(exc)
+
+
+# ---------------------------------------------------------------- Expedição ML: nota, etiqueta, bipe (registro no banco de dados)
+def _erro_expedicao(exc):
+    if isinstance(exc, banco.BancoIndisponivel):
+        return jsonify(ok=False, error=str(exc)), 503
+    if isinstance(exc, (expedicao.NaoConferido, expedicao.PedidoInvalido)):
+        return jsonify(ok=False, error=str(exc)), 400
+    if type(exc) is RuntimeError:                           # fontes._ml: o Mercado Livre não respondeu
+        return jsonify(ok=False, error='O Mercado Livre não respondeu agora (%s). Tente de novo em instantes.' % str(exc)[:80]), 503
+    return _erro_fonte(exc)
+
+
+def _nome_pessoa(c, campo='quem', obrigatorio=True):
+    nome = ' '.join(str(c.get(campo) or '').split())[:80]
+    if obrigatorio and len(nome) < MIN_AUTORIZA_NOME:
+        raise envios.ArquivoInvalido('Escreva o seu nome no alto da tela (2 letras ou mais): ele fica no registro.')
+    return nome
+
+
+@app.get('/expedicao')
+def expedicao_pagina():
+    return render_template('expedicao.html', abas=ABAS, ativa='expedicao', banco_ligado=banco.configurado(), max_imprimir=expedicao.MAX_IMPRIMIR, max_notas=expedicao.MAX_NOTAS,
+                           max_conferir=expedicao.MAX_CONFERIR, confirma_nota=expedicao.CONFIRMA_NOTA, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'))
+
+
+@app.get('/bipar')
+def bipar_pagina():
+    return render_template('bipar.html', abas=ABAS, ativa='bipar', banco_ligado=banco.configurado())
+
+
+@app.post('/api/expedicao/estado')
+def api_expedicao_estado():
+    """SOMENTE LEITURA (banco): etapa de cada envio da lista e tudo que está impresso/embalado e ainda não saiu."""
+    try:
+        lista = (request.get_json(silent=True) or {}).get('envios')
+        if not isinstance(lista, list) or len(lista) > 3000 or any(not re.match(r'^\d{8,15}$', str(e)) for e in lista):
+            raise envios.ArquivoInvalido('Lista de envios inválida.')
+        estados = {}
+        for i in range(0, len(lista), 500):
+            estados.update(registro.ler(lista[i:i + 500]))
+        return jsonify(ok=True, estados=estados, abertas=registro.abertas())
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/nota')
+def api_expedicao_nota():
+    """ESCREVE no ML: emite a NF-e pelo emissor do Mercado Livre, uma por envio, relendo antes e conferindo depois."""
+    try:
+        c = request.get_json(silent=True) or {}
+        if c.get('confirmacao') != expedicao.CONFIRMA_NOTA:
+            raise envios.ArquivoInvalido('Falta confirmar a emissão das notas.')
+        quem, pares = _nome_pessoa(c), expedicao.validar_envios(c.get('envios'), expedicao.MAX_NOTAS)
+        acesso = {}
+        for conta in {p['conta'] for p in pares}:
+            tk = fontes.token(conta)
+            acesso[conta] = (tk, fontes._vendedor(conta, tk))
+        with ThreadPoolExecutor(3) as ex:
+            res = list(ex.map(lambda p: expedicao.emitir_nota(p['conta'], *acesso[p['conta']], p['envio'], quem), pares))
+        for r in res:
+            log.info('NOTA %s %s: %s', r['conta'], r['envio'], r['status'])
+        return jsonify(ok=True, somente_leitura=False, resultados=res)
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/imprimir')
+def api_expedicao_imprimir():
+    """Etiquetas do ML (uma conta por vez). O arquivo vai em base64 junto com o resultado de cada venda."""
+    try:
+        c = request.get_json(silent=True) or {}
+        quem, pares = _nome_pessoa(c), expedicao.validar_envios(c.get('envios'), expedicao.MAX_IMPRIMIR)
+        formato = c.get('formato')
+        if formato not in ('pdf', 'zpl') or len({p['conta'] for p in pares}) != 1:
+            raise envios.ArquivoInvalido('Escolha PDF ou Zebra e imprima uma loja por vez.')
+        autoriza, motivo = _nome_pessoa(c, 'autorizado_por', False), ' '.join(str(c.get('motivo') or '').split())[:300]
+        if (autoriza or motivo) and (len(autoriza) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO):
+            raise envios.ArquivoInvalido('Para imprimir de novo, escreva quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).')
+        r = expedicao.imprimir(pares, formato, quem, autoriza, motivo)
+        nome = 'etiquetas_%s%s_%s.%s' % (pares[0]['conta'], '_reimpressao' if autoriza else '', datetime.now(FUSO).strftime('%d-%m-%Y_%H-%M-%S'), formato)
+        planilha = expedicao.anotar_na_planilha(r['impressas'], nome, autoriza, motivo) if r['arquivo'] else True
+        log.info('ETIQUETAS ML %s: %d no arquivo de %d pedidas', pares[0]['conta'], len(r.get('impressas') or []), len(pares))
+        return jsonify(ok=True, resultados=r['resultados'], nome=nome, formato=formato, planilha_ok=planilha, arquivo=base64.b64encode(r['arquivo']).decode() if r['arquivo'] else None)
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/conferir')
+def api_expedicao_conferir():
+    """Relê no ML as que já têm etiqueta: descobre canceladas e as que já saíram (só grava no nosso banco)."""
+    try:
+        return jsonify(ok=True, resultados=expedicao.conferir(expedicao.validar_envios((request.get_json(silent=True) or {}).get('envios'), expedicao.MAX_CONFERIR)))
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/bipar')
+def api_expedicao_bipar():
+    try:
+        c = request.get_json(silent=True) or {}
+        if c.get('modo') not in ('embalar', 'coleta', 'consultar'):
+            raise envios.ArquivoInvalido('Escolha o que o bipe faz.')
+        return jsonify(ok=True, **expedicao.bipar(c.get('codigo'), c['modo'], _nome_pessoa(c, obrigatorio=c['modo'] != 'consultar')))
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/separadas')
+def api_expedicao_separadas():
+    """A pessoa confirma que tirou da bancada os pacotes cancelados (só o nosso registro)."""
+    try:
+        c = request.get_json(silent=True) or {}
+        return jsonify(ok=True, separadas=registro.separar_canceladas([p['envio'] for p in expedicao.validar_envios(c.get('envios'), 200)], _nome_pessoa(c)))
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+@app.post('/api/expedicao/desfazer-bipe')
+def api_expedicao_desfazer_bipe():
+    try:
+        c = request.get_json(silent=True) or {}
+        envio, motivo = str(c.get('envio') or ''), ' '.join(str(c.get('motivo') or '').split())[:300]
+        if not re.match(r'^\d{8,15}$', envio) or len(motivo) < MIN_AUTORIZA_MOTIVO:
+            raise envios.ArquivoInvalido('Escreva o motivo (3 letras ou mais) para desfazer o bipe.')
+        return jsonify(ok=True, feito=registro.desfazer_embalagem(envio, _nome_pessoa(c), motivo))
+    except Exception as exc:
+        return _erro_expedicao(exc)
+
+
+CAB_HIST = ['Data e hora', 'O que aconteceu', 'Loja', 'Venda', 'Nº do envio', 'Quem', 'Autorizado por', 'Motivo', 'Detalhe']
+ACAO_ROTULO = {'IMPRESSA': 'Etiqueta impressa', 'REIMPRESSA': 'Etiqueta impressa de novo (autorizada)', 'IMPRESSAO_NAO_SAIU': 'Etiqueta não saiu', 'EMBALADA': 'Embalada', 'COLETADA': 'Entregue na coleta',
+               'CANCELADA': 'Venda cancelada', 'CANCELADA_SEPARADA': 'Pacote cancelado separado', 'BIPE_DESFEITO': 'Bipe desfeito', 'NF_PEDIDA': 'Nota pedida', 'NF_EMITIDA': 'Nota emitida', 'NF_ERRO': 'Nota recusada'}
+
+
+@app.post('/api/expedicao/historico')
+def api_expedicao_historico():
+    """SOMENTE LEITURA: Excel com tudo que foi registrado no período."""
+    try:
+        c = request.get_json(silent=True) or {}
+        de, ate = _data(c.get('de')), _data(c.get('ate'))
+        if ate < de or (ate - de).days > 31:
+            raise envios.ArquivoInvalido('Período inválido (máximo de 31 dias).')
+        linhas = [[h['em'], ACAO_ROTULO.get(h['acao'], h['acao']), h['conta'], h['venda'], h['envio'], _seguro(h['quem']), _seguro(h['autorizado_por']), _seguro(h['motivo']), _seguro(h['detalhe'])]
+                  for h in registro.historico(de.strftime('%Y-%m-%d'), ate.strftime('%Y-%m-%d'))]
+        buf = _gerar_xlsx_vendas('Registro', CAB_HIST, linhas, [20, 34, 8, 20, 16, 18, 18, 36, 28], [], [['Período', '%s a %s' % (de.strftime('%d/%m/%Y'), ate.strftime('%d/%m/%Y'))], ['Registros', len(linhas)]])
+        return send_file(buf, mimetype=XLSX, as_attachment=True, download_name='registro_expedicao_%s_a_%s.xlsx' % (de.strftime('%d-%m-%Y'), ate.strftime('%d-%m-%Y')))
+    except Exception as exc:
+        return _erro_expedicao(exc)

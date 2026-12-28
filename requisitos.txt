@@ -3,3 +3,4 @@ openpyxl>=3.1,<4
 gunicorn>=22
 requests>=2.31,<3
 pymupdf>=1.24,<3
+psycopg[binary]>=3.2,<4

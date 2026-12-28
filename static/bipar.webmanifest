@@ -1,0 +1,2 @@
+{"name": "Bipar etiqueta — Expedição Mogilar", "short_name": "Bipar", "lang": "pt-BR", "start_url": "/bipar", "scope": "/", "display": "standalone", "background_color": "#1f3a5f", "theme_color": "#1f3a5f",
+ "icons": [{"src": "/static/bipar-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "/static/bipar-512.png", "sizes": "512x512", "type": "image/png"}]}

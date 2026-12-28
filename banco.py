@@ -18,7 +18,7 @@ class BancoIndisponivel(RuntimeError):
     """Mensagem pronta para a tela."""
 
 
-FALTA = 'O banco de dados ainda não está ligado (falta a variável EXP_BANCO_URL no Render). Sem ele o site não emite, não imprime e não registra bipe, para nada sair repetido.'
+FALTA = 'O banco de dados ainda não está ligado (falta a variável EXP_BANCO_URL no Render). Sem ele o site não imprime e não registra bipe, para nada sair repetido.'
 _TRAVA = threading.Lock()
 _TABELAS, _PRONTO = [], set()
 

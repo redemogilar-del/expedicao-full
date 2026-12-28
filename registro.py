@@ -1,19 +1,17 @@
 """Registro das etapas da expedição (uma linha por ENVIO = uma etiqueta) e o histórico de tudo que foi feito.
 
 Etapas: '' (nada impresso) -> IMPRESSA -> EMBALADA (pronta para coleta) -> COLETADA. CANCELADA encerra em qualquer ponto.
-A nota fiscal anda separada (`nf_situacao`: '' / PEDIDA / EMITIDA / ERRO), porque pode ser emitida por fora.
 
 Regra de ouro: quem decide se pode é o próprio comando no banco (`UPDATE ... WHERE etapa = ... RETURNING`). Dois computadores
 ao mesmo tempo no mesmo envio: um consegue, o outro recebe "já foi". Nada aqui consulta o Mercado Livre.
 """
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import banco
 
 FUSO = ZoneInfo('America/Sao_Paulo')
-NF_ESPERA_MIN = 10          # nota pedida e sem resposta: só depois disso (e com o ML dizendo que não há nota) pode pedir de novo
 
 banco.registrar_tabelas([
     """CREATE TABLE IF NOT EXISTS exp_envios (
@@ -21,7 +19,6 @@ banco.registrar_tabelas([
         etapa TEXT NOT NULL DEFAULT '', vezes INTEGER NOT NULL DEFAULT 0,
         impressa_em TEXT NOT NULL DEFAULT '', impressa_por TEXT NOT NULL DEFAULT '', embalada_em TEXT NOT NULL DEFAULT '', embalada_por TEXT NOT NULL DEFAULT '',
         coletada_em TEXT NOT NULL DEFAULT '', coletada_por TEXT NOT NULL DEFAULT '', cancelada_em TEXT NOT NULL DEFAULT '', separada_em TEXT NOT NULL DEFAULT '', separada_por TEXT NOT NULL DEFAULT '', etapa_antes TEXT NOT NULL DEFAULT '',
-        nf_situacao TEXT NOT NULL DEFAULT '', nf_numero TEXT NOT NULL DEFAULT '', nf_em TEXT NOT NULL DEFAULT '', nf_por TEXT NOT NULL DEFAULT '', nf_erro TEXT NOT NULL DEFAULT '',
         criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL)""",
     'CREATE INDEX IF NOT EXISTS exp_envios_etapa ON exp_envios (etapa)',
     'CREATE INDEX IF NOT EXISTS exp_envios_venda ON exp_envios (venda)',
@@ -32,8 +29,8 @@ banco.registrar_tabelas([
 ])
 
 
-def agora(menos_min=0):
-    return (datetime.now(FUSO) - timedelta(minutes=menos_min)).strftime('%Y-%m-%d %H:%M:%S')
+def agora():
+    return datetime.now(FUSO).strftime('%Y-%m-%d %H:%M:%S')
 
 
 def _anota(t, info, acao, quem='', autorizado_por='', motivo='', detalhe=''):
@@ -169,22 +166,3 @@ def desfazer_embalagem(envio, quem, motivo):
             _anota(t, l, 'BIPE_DESFEITO', quem, motivo=motivo)
         return bool(ok)
 
-
-# ---------------------------------------------------------------- nota fiscal
-def reservar_nota(info, quem):
-    """(pode, linha). Marca PEDIDA antes de chamar o ML. Chame só depois de conferir no ML que não existe nota."""
-    with banco.transacao() as t:
-        _garante(t, info)
-        ok = t.sql("""UPDATE exp_envios SET nf_situacao = 'PEDIDA', nf_em = ?, nf_por = ?, nf_erro = '', atualizado_em = ? WHERE envio = ? AND etapa <> 'CANCELADA'
-                      AND (nf_situacao IN ('', 'ERRO') OR (nf_situacao = 'PEDIDA' AND nf_em < ?)) RETURNING envio""", [agora(), quem, agora(), info['envio'], agora(NF_ESPERA_MIN)])
-        if ok:
-            _anota(t, info, 'NF_PEDIDA', quem)
-        return bool(ok), _saida(_linha(t, info['envio']))
-
-
-def resultado_nota(info, situacao, quem='', numero='', erro=''):
-    """situacao: EMITIDA (com número) ou ERRO (recusa clara: pode tentar de novo). Sem resposta clara, não chame: fica PEDIDA."""
-    with banco.transacao() as t:
-        _garante(t, info)
-        if t.sql("UPDATE exp_envios SET nf_situacao = ?, nf_numero = ?, nf_erro = ?, atualizado_em = ? WHERE envio = ? AND nf_situacao <> 'EMITIDA' RETURNING envio", [situacao, str(numero)[:30], erro[:300], agora(), info['envio']]):
-            _anota(t, info, 'NF_' + situacao, quem, motivo=erro, detalhe=numero)

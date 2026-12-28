@@ -1,10 +1,10 @@
-"""Aba Expedição ML: nota fiscal, etiqueta e bipe, com o Mercado Livre relido na hora em cada passo. Sem Flask.
+"""Aba Expedição ML: etiqueta e bipe, com o Mercado Livre relido na hora em cada passo. Sem Flask.
 
 Cada ação relê o envio e TODOS os pedidos dele no ML (nunca usa a lista da tela nem cópia guardada). Se algum pedido não puder
 ser lido, a ação não acontece: "não consegui conferir" nunca vira "pode enviar". Quem impede repetição é o `registro` (banco).
 
-Escritas no ML: `emitir_nota` (POST /users/{vendedor}/invoices/orders, emissor do próprio ML). Baixar a etiqueta
-(`/shipment_labels`) faz o ML marcar o envio como impresso.
+A nota fiscal é emitida fora daqui (UpSeller, decisão do dono em 28/12/2026): a venda só fica pronta para imprimir quando a nota
+chega ao ML. Nada é escrito no ML; só baixar a etiqueta (`/shipment_labels`) faz o ML marcar o envio como impresso.
 """
 import io
 import json
@@ -18,8 +18,6 @@ import etiquetas
 import fontes
 import registro
 
-CONFIRMA_NOTA = 'EMITIR_NOTA'
-MAX_NOTAS = 5               # por chamada (a tela manda em lotes)
 MAX_IMPRIMIR = 40           # o ML aceita 50 por arquivo; 40 cabe nos 60 s do servidor
 MAX_CONFERIR = 20
 JA_IMPRESSA_ML = {'printed'} | {'ready_for_pickup', 'ready_for_dispatch', 'waiting_for_pickup'}
@@ -160,25 +158,7 @@ def _anota_cancelada(info, quem=''):
     return registro.cancelar(info, 'Cancelada no Mercado Livre', quem)
 
 
-# ---------------------------------------------------------------- nota fiscal (emissor do Mercado Livre)
-def nota_do_pedido(tk, vendedor, pedido):
-    """('nenhuma' | 'autorizada' | 'outra', número, situação). Levanta NaoConferido se não der para saber."""
-    d, erro = etiquetas._get(tk, '/users/%s/invoices/orders/%s' % (vendedor, pedido))
-    if erro == 'HTTP 404':
-        return 'nenhuma', '', ''
-    if isinstance(d, dict) and not d.get('status') and isinstance(d.get('results'), list):
-        d = d['results']
-    notas = [d] if isinstance(d, dict) and d.get('status') else d if isinstance(d, list) else None
-    if notas is None or any(not isinstance(n, dict) or not n.get('status') for n in notas):
-        raise NaoConferido('Não consegui conferir se já existe nota no Mercado Livre (%s). Nenhuma nota foi pedida.' % (erro or 'resposta diferente do esperado'))
-    if not notas:
-        return 'nenhuma', '', ''
-    for n in notas:
-        if str(n['status']).lower() == 'authorized':
-            return 'autorizada', str(n.get('invoice_number') or ''), 'authorized'
-    return 'outra', '', str(notas[-1]['status'])
-
-
+# ---------------------------------------------------------------- etiqueta
 def _erro_ml(r):
     try:
         d = r.json()
@@ -189,57 +169,6 @@ def _erro_ml(r):
     return txt + (' (código %s)' % str(d['error_code'])[:20] if d.get('error_code') else '')
 
 
-def emitir_nota(conta, tk, vendedor, envio, quem):
-    """Pede UMA nota ao emissor do ML para os pedidos deste envio. Nunca repete sozinho; resposta duvidosa fica como PEDIDA."""
-    base = {'envio': envio, 'conta': conta}
-    try:
-        info = ler_envio(conta, tk, vendedor, envio)
-        if info['cancelada']:
-            _anota_cancelada(info, quem)
-            return _res(base, 'CANCELADA', 'Venda cancelada: não emita nem envie.')
-        if info['bloqueio']:
-            return _res(base, 'PULADO', info['bloqueio'])
-        if info['status'] != 'ready_to_ship' or info['substatus'] != 'invoice_pending':
-            return _res(base, 'PULADO', 'O Mercado Livre não está esperando nota desta venda (situação: %s).' % info['rotulo'])
-        achadas = [nota_do_pedido(tk, vendedor, p) for p in info['pedidos']]
-    except NaoConferido as exc:
-        return _res(base, 'ERRO', str(exc))
-    for sit, numero, st in achadas:
-        if sit == 'autorizada':
-            registro.resultado_nota(info, 'EMITIDA', quem, numero)
-            return _res(base, 'OK', 'Já tinha nota no Mercado Livre%s; não pedi outra.' % (' (nº %s)' % numero if numero else ''), numero=numero)
-        if sit == 'outra':
-            return _res(base, 'PULADO', 'Já existe uma nota desta venda no Mercado Livre com a situação "%s". Resolva por lá para não sair nota repetida.' % st[:40])
-    pode, linha = registro.reservar_nota(info, quem)
-    if not pode:
-        return _res(base, 'PULADO', 'A nota desta venda já foi emitida.' if linha['nf_situacao'] == 'EMITIDA' else 'A nota desta venda já foi pedida às %s por %s. Espere %d minutos e confira de novo.' % (linha['nf_em'][11:16], linha['nf_por'] or 'alguém', registro.NF_ESPERA_MIN))
-    duvida = 'Pedi a nota, mas ainda não veio a confirmação. NÃO emita por outro lugar: espere %d minutos e clique em emitir de novo, que eu confiro antes.' % registro.NF_ESPERA_MIN
-    try:
-        r = fontes._SESS.post('%s/users/%s/invoices/orders' % (fontes.API, vendedor), json={'orders': [int(p) for p in info['pedidos']]}, headers={'Authorization': 'Bearer ' + tk}, timeout=(5, 25))
-    except requests.RequestException:
-        return _res(base, 'AGUARDE', duvida)
-    if 400 <= r.status_code < 500 and r.status_code not in (408, 409, 429):
-        motivo = _erro_ml(r)
-        registro.resultado_nota(info, 'ERRO', quem, erro=motivo)
-        return _res(base, 'ERRO', 'O Mercado Livre recusou a nota: ' + motivo)
-    try:                                                      # confere lendo de volta
-        sit, numero, _ = nota_do_pedido(tk, vendedor, info['pedidos'][0])
-    except NaoConferido:
-        sit, numero = '', ''
-    if sit != 'autorizada' and r.status_code in (200, 201):    # a consulta às vezes demora a mostrar a nota que a própria resposta já trouxe autorizada
-        try:
-            d = r.json()
-        except ValueError:
-            d = None
-        if isinstance(d, dict) and str(d.get('status') or '').lower() == 'authorized':
-            sit, numero = 'autorizada', str(d.get('invoice_number') or '')
-    if sit == 'autorizada':
-        registro.resultado_nota(info, 'EMITIDA', quem, numero)
-        return _res(base, 'OK', 'Nota emitida e conferida no Mercado Livre%s.' % (' (nº %s)' % numero if numero else ''), numero=numero)
-    return _res(base, 'AGUARDE', duvida)
-
-
-# ---------------------------------------------------------------- etiqueta
 def _baixar(tk, envios_, formato):
     """Bytes do PDF ou texto ZPL das etiquetas. Levanta NaoConferido com o motivo do ML."""
     try:
@@ -278,7 +207,7 @@ def imprimir(pares, formato, quem, autorizado_por='', motivo=''):
         elif info['bloqueio']:
             resultados.append(_res(p, 'PULADO', info['bloqueio']))
         elif info['status'] != 'ready_to_ship' or info['substatus'] not in {'ready_to_print'} | JA_IMPRESSA_ML:
-            resultados.append(_res(p, 'PULADO', 'O Mercado Livre ainda espera a nota. Se ela acabou de ser emitida, aguarde alguns minutos e tente de novo.' if info['substatus'] == 'invoice_pending' else 'O Mercado Livre não deixa imprimir agora (situação: %s).' % info['rotulo']))
+            resultados.append(_res(p, 'PULADO', 'A nota fiscal ainda não chegou ao Mercado Livre. Emita no UpSeller; se acabou de emitir, aguarde alguns minutos e tente de novo.' if info['substatus'] == 'invoice_pending' else 'O Mercado Livre não deixa imprimir agora (situação: %s).' % info['rotulo']))
         else:
             bons.append(info)
     if bons:                                                  # a mesma etiqueta pode ter saído pela aba Etiquetas UpSeller: a planilha dela também conta

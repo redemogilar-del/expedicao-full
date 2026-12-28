@@ -2,8 +2,8 @@
 {% block titulo %}Expedição ML — Expedição Mogilar{% endblock %}
 {% block corpo %}
 <h1>Expedição Mercado Livre</h1>
-<p class="suave">Puxe as vendas, emita a nota, imprima a etiqueta e bipe o pacote. Cada passo fica registrado e a venda é conferida de novo no Mercado Livre antes de cada um.</p>
-{% if not banco_ligado %}<p class="aviso erro" role="alert">O banco de dados ainda não está ligado. Dá para puxar e ver as vendas, mas emitir nota, imprimir e bipar ficam travados para nada sair repetido.</p>{% endif %}
+<p class="suave">Puxe as vendas, imprima a etiqueta e bipe o pacote. A nota continua sendo emitida no UpSeller: quando ela chega ao Mercado Livre, a venda passa para "Pronta para imprimir". Cada passo fica registrado e a venda é conferida de novo no Mercado Livre antes de cada um.</p>
+{% if not banco_ligado %}<p class="aviso erro" role="alert">O banco de dados ainda não está ligado. Dá para puxar e ver as vendas, mas imprimir e bipar ficam travados para nada sair repetido.</p>{% endif %}
 <section class="cartao">
   <div class="ex-campos">
     <label>Seu nome<input type="text" id="xQuem" maxlength="80" autocomplete="name"></label>
@@ -21,7 +21,7 @@
   <div class="ex-etapas" id="xEtapas" role="tablist" aria-label="Etapas"></div>
   <p class="suave" id="xDica"></p>
   <div class="barra">
-    <button type="button" class="primario" id="xNota" hidden>Emitir nota das marcadas</button>
+    <button type="button" class="primario" id="xNota" hidden>Ver se a nota já chegou</button>
     <button type="button" class="primario" id="xPdf" hidden>Imprimir etiquetas (PDF)</button>
     <button type="button" id="xZpl" class="sec" hidden>Etiquetas para Zebra (.zpl)</button>
     <button type="button" class="primario" id="xSeparei" hidden>Já separei estes pacotes</button>
@@ -41,4 +41,4 @@
   </div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='expedicao.js') }}" data-banco="{{ 1 if banco_ligado else 0 }}" data-imprimir="{{ max_imprimir }}" data-notas="{{ max_notas }}" data-conferir="{{ max_conferir }}" data-confirma="{{ confirma_nota }}" id="xScript"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='expedicao.js') }}" data-banco="{{ 1 if banco_ligado else 0 }}" data-imprimir="{{ max_imprimir }}" data-conferir="{{ max_conferir }}" id="xScript"></script>{% endblock %}

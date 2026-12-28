@@ -7,8 +7,6 @@ import unittest
 import zipfile
 from unittest import mock
 
-import requests
-
 import test_skus          # define as variáveis EXP_* de teste
 import app as app_mod
 import banco
@@ -31,8 +29,8 @@ class Resp:
 
 class FakeML:
     def __init__(self):
-        self.envios, self.pedidos, self.notas, self.posts, self.baixadas = {}, {}, {}, [], []
-        self.fora, self.nota_modo, self.etiqueta_erro, self.corpo_etiqueta = set(), 'ok', None, None
+        self.envios, self.pedidos, self.baixadas = {}, {}, []
+        self.fora, self.etiqueta_erro, self.corpo_etiqueta = set(), None, None
 
     def venda(self, envio, conta='ML19', sub='ready_to_print', status='ready_to_ship', pedidos=None, pack=None, log='cross_docking'):
         pedidos = pedidos or {'20000%s' % envio: 'paid'}
@@ -59,19 +57,7 @@ class FakeML:
             return Resp(corpo=[{'order_id': int(o)} for o in e['pedidos']] if p[-1] == 'items' else e['corpo'])
         if p[0] == 'orders':
             return Resp(corpo=self.pedidos[p[1]]) if p[1] in self.pedidos else Resp(404)
-        if p[0] == 'users' and p[2] == 'invoices':
-            return Resp(corpo=self.notas[p[4]]) if p[4] in self.notas else Resp(404)
         raise AssertionError('rota inesperada ' + c)
-
-    def post(self, url, json=None, **kw):
-        self.posts.append((url, json))
-        if self.nota_modo == 'queda':
-            raise requests.ConnectionError('caiu')
-        if self.nota_modo == 'recusa':
-            return Resp(400, {'message': 'CPF do destinatário inválido', 'error_code': '14'})
-        for o in json['orders']:
-            self.notas[str(o)] = {'status': 'authorized', 'invoice_number': 777}
-        return Resp(corpo={'status': 'authorized', 'invoice_number': 777})
 
 
 class Base(unittest.TestCase):
@@ -101,9 +87,6 @@ class Base(unittest.TestCase):
 
     def imprimir(self, *envios, conta='ML19', **kw):
         return self.post('imprimir', quem='Ana', formato=kw.pop('formato', 'pdf'), envios=[{'conta': conta, 'envio': e} for e in envios], **kw)
-
-    def nota(self, *envios):
-        return self.post('nota', confirmacao='EMITIR_NOTA', quem='Ana', envios=[{'conta': 'ML19', 'envio': e} for e in envios])['resultados']
 
     def bipar(self, codigo, modo='embalar', quem='Beto'):
         return self.post('bipar', codigo=codigo, modo=modo, quem=quem)
@@ -203,46 +186,6 @@ class TestImprimir(Base):
         self.geradas.side_effect = fontes.FonteIndisponivel('fora')
         self.post('imprimir', 503, quem='Ana', formato='pdf', envios=[{'conta': 'ML19', 'envio': '48000000001'}])
         self.assertEqual(registro.ler(['48000000001']), {})
-
-
-class TestNota(Base):
-    def test_emite_uma_vez_com_todos_os_pedidos(self):
-        self.ml.venda('48000000001', sub='invoice_pending', pedidos={'2000000001': 'paid', '2000000002': 'paid', '2000000003': 'cancelled'}, pack=900)
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'OK')
-        self.assertEqual(self.ml.posts, [(fontes.API + '/users/19/invoices/orders', {'orders': [2000000001, 2000000002]})])
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'OK')          # o ML ainda mostra invoice_pending: acha a nota e não pede outra
-        self.assertEqual(len(self.ml.posts), 1)
-
-    def test_queda_nao_repete(self):
-        self.ml.venda('48000000001', sub='invoice_pending')
-        self.ml.nota_modo = 'queda'
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'AGUARDE')
-        self.ml.nota_modo = 'ok'
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'PULADO')
-        self.assertEqual(len(self.ml.posts), 1)
-        with banco.transacao() as t:
-            t.sql('UPDATE exp_envios SET nf_em = ?', [registro.agora(11)])
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'OK')
-
-    def test_recusa_mostra_motivo_e_deixa_tentar(self):
-        self.ml.venda('48000000001', sub='invoice_pending')
-        self.ml.nota_modo = 'recusa'
-        r = self.nota('48000000001')[0]
-        self.assertEqual(r['status'], 'ERRO')
-        self.assertIn('CPF', r['mensagem'])
-        self.ml.nota_modo = 'ok'
-        self.assertEqual(self.nota('48000000001')[0]['status'], 'OK')
-
-    def test_nao_emite(self):
-        self.ml.venda('48000000001', sub='invoice_pending', pedidos={'2000000001': 'cancelled'})
-        self.ml.venda('48000000002')
-        self.ml.venda('48000000003', sub='invoice_pending')
-        self.ml.fora.add('/users/19/invoices/orders/2000048000000003')
-        self.ml.venda('48000000004', sub='invoice_pending')
-        self.ml.notas['2000048000000004'] = {'status': 'canceled'}
-        self.assertEqual([r['status'] for r in self.nota('48000000001', '48000000002', '48000000003', '48000000004')], ['CANCELADA', 'PULADO', 'ERRO', 'PULADO'])
-        self.assertEqual(self.ml.posts, [])
-        self.post('nota', 400, quem='Ana', envios=[{'conta': 'ML19', 'envio': '48000000002'}])
 
 
 class TestBipe(Base):

@@ -1,5 +1,5 @@
 "use strict";
-// Aba Expedição ML: vendas -> nota -> etiqueta -> bipe. A tela só mostra e pede; quem confere e registra é o servidor.
+// Aba Expedição ML: vendas -> etiqueta -> bipe (a nota é emitida no UpSeller). A tela só mostra e pede; quem confere e registra é o servidor.
 const $ = id => document.getElementById(id);
 const CFG = $('xScript').dataset, BANCO = CFG.banco === '1';
 const el = (tag, props, ...filhos) => {
@@ -9,14 +9,14 @@ const el = (tag, props, ...filhos) => {
   return e;
 };
 const ETAPAS = [
-  ['nota', 'Falta nota fiscal', 'O Mercado Livre está esperando a nota destas vendas.'],
-  ['imprimir', 'Pronta para imprimir', 'Já têm nota. Ao imprimir, a etiqueta fica registrada e não sai de novo sem autorização.'],
+  ['nota', 'Falta nota fiscal', 'Emita a nota destas vendas no UpSeller. Quando ela chegar ao Mercado Livre, clique em "Ver se a nota já chegou" e a venda vai para "Pronta para imprimir".'],
+  ['imprimir', 'Pronta para imprimir', 'A nota já está no Mercado Livre. Ao imprimir, a etiqueta fica registrada e não sai de novo sem autorização.'],
   ['embalar', 'Falta embalar', 'Etiqueta já impressa. Bipe a etiqueta quando fechar o pacote.'],
   ['coleta', 'Pronta para coleta', 'Pacotes embalados e bipados, esperando o motorista.'],
   ['canceladas', 'Canceladas: não enviar', 'Já tinham etiqueta e foram canceladas. Tire o pacote da bancada ou da pilha da coleta.'],
-  ['aguardando', 'Aguardando o ML', 'O Mercado Livre ainda não liberou nota ou etiqueta destas vendas.']];
+  ['aguardando', 'Aguardando o ML', 'O Mercado Livre ainda não liberou a etiqueta destas vendas.']];
 const IMPRESSA_ML = new Set(['printed', 'ready_for_pickup', 'ready_for_dispatch', 'waiting_for_pickup']);
-let VENDAS = new Map(), ESTADOS = {}, ABERTAS = [], ETAPA = 'nota', SEL = new Set(), RESULT = new Map(), OCUPADO = false;
+let VENDAS = new Map(), ESTADOS = {}, ABERTAS = [], ETAPA = 'nota', SEL = new Set(), RESULT = new Map(), OCUPADO = false, PRAZO = 'hoje';
 
 try { $('xQuem').value = localStorage.getItem('exp_quem') || ''; } catch (e) {}
 $('xQuem').onchange = () => { try { localStorage.setItem('exp_quem', $('xQuem').value.trim()); } catch (e) {} };
@@ -45,6 +45,7 @@ const quem = () => { const q = $('xQuem').value.trim(); if (q.length < 2) { $('x
 
 // ---------- puxar ----------
 async function puxar(prazo){
+  PRAZO = prazo;
   const contas = $('xConta').value ? [$('xConta').value] : ['ML19', 'ML44'], fim = new Date(), ini = new Date(); ini.setDate(ini.getDate() - 30);
   const itens = [], feito = {};
   const mostra = () => { $('xProg').textContent = contas.map(c => c + ': ' + (feito[c] || 'lendo…')).join(' · '); };
@@ -119,9 +120,7 @@ function situacao(v){
   else if (e.etapa === 'IMPRESSA') d.append('Impressa ' + quando(e.impressa_em), el('div', {class: 'suave pequeno'}, 'por ' + e.impressa_por + (e.vezes > 1 ? ' · saiu ' + e.vezes + ' vezes' : '')));
   else if (IMPRESSA_ML.has(v.sub)) d.append('Impressa por fora desta aba');
   else d.append(v.rotulo || '');
-  if (e.nf_situacao === 'EMITIDA') d.append(el('div', {class: 'suave pequeno'}, 'Nota ' + (e.nf_numero || 'emitida')));
-  if (e.nf_situacao === 'PEDIDA' && etapaDe(v) === 'nota') d.append(el('div', {class: 'ex-atencao pequeno'}, 'Nota pedida às ' + e.nf_em.slice(11, 16) + ', esperando o Mercado Livre'));
-  if (r && r.status !== 'OK') d.append(el('div', {class: 'pequeno ' + (r.status === 'AGUARDE' || r.status === 'REPETIDA' ? 'ex-atencao' : 'ex-ruim')}, r.mensagem));
+  if (r && r.status !== 'OK') d.append(el('div', {class: 'pequeno ' + (r.status === 'REPETIDA' ? 'ex-atencao' : 'ex-ruim')}, r.mensagem));
   return d;
 }
 function desenhar(){
@@ -131,7 +130,7 @@ function desenhar(){
     abas.append(el('button', {type: 'button', class: 'ex-etapa' + (k === ETAPA ? ' on' : '') + (k === 'canceladas' && n ? ' ruim' : ''), role: 'tab', ariaSelected: String(k === ETAPA), onclick: () => { ETAPA = k; SEL.clear(); fecharPainel(); desenhar(); }}, el('b', null, n), ' ' + nome));
   }
   $('xDica').textContent = ETAPAS.find(e => e[0] === ETAPA)[2];
-  const corpo = $('xLinhas'), vs = lista(ETAPA), marcavel = ETAPA !== 'aguardando'; corpo.replaceChildren();
+  const corpo = $('xLinhas'), vs = lista(ETAPA), marcavel = !['nota', 'aguardando'].includes(ETAPA); corpo.replaceChildren();
   const hoje = dataIso(new Date());
   for (const v of vs) {
     const cx = el('input', {type: 'checkbox', checked: SEL.has(v.envio), disabled: !marcavel || !BANCO, ariaLabel: 'Marcar venda ' + v.venda, onchange: () => { cx.checked ? SEL.add(v.envio) : SEL.delete(v.envio); botoes(); }});
@@ -144,11 +143,11 @@ function desenhar(){
 }
 function botoes(){
   const reimp = ETAPA === 'embalar' || ETAPA === 'coleta';
-  $('xNota').hidden = ETAPA !== 'nota'; $('xPdf').hidden = $('xZpl').hidden = !(ETAPA === 'imprimir' || reimp); $('xIrBipar').hidden = !reimp;
+  $('xNota').disabled = OCUPADO; $('xNota').hidden = ETAPA !== 'nota'; $('xPdf').hidden = $('xZpl').hidden = !(ETAPA === 'imprimir' || reimp); $('xIrBipar').hidden = !reimp;
   $('xPdf').textContent = reimp ? 'Imprimir de novo (PDF)' : 'Imprimir etiquetas (PDF)'; $('xPdf').className = reimp ? 'sec' : 'primario'; $('xSeparei').hidden = ETAPA !== 'canceladas';
-  for (const id of ['xNota', 'xPdf', 'xZpl', 'xSeparei']) $(id).disabled = OCUPADO || !SEL.size || !BANCO;
+  for (const id of ['xPdf', 'xZpl', 'xSeparei']) $(id).disabled = OCUPADO || !SEL.size || !BANCO;
   $('xMarc').textContent = SEL.size ? SEL.size + ' marcada(s)' : '';
-  const n = lista(ETAPA).length; $('xTodas').checked = !!n && SEL.size === n; $('xTodas').disabled = OCUPADO || !BANCO || ETAPA === 'aguardando';
+  const n = lista(ETAPA).length; $('xTodas').checked = !!n && SEL.size === n; $('xTodas').disabled = OCUPADO || !BANCO || ['nota', 'aguardando'].includes(ETAPA);
 }
 $('xTodas').onchange = () => { SEL = new Set($('xTodas').checked ? lista(ETAPA).map(v => v.envio) : []); desenhar(); };
 $('xConta').onchange = () => { if (!$('xRes').hidden) mensagem('Loja trocada: puxe as vendas de novo.', ''); };
@@ -159,29 +158,10 @@ function painel(...filhos){ const p = $('xPainel'); p.replaceChildren(...filhos)
 const marcadas = () => lista(ETAPA).filter(v => SEL.has(v.envio));
 function resumo(res, nomes){
   const c = {}; for (const r of res) c[r.status] = (c[r.status] || 0) + 1;
-  mensagem(Object.entries(nomes).filter(([k]) => c[k]).map(([k, t]) => c[k] + ' ' + t).join(' · ') + '.', c.ERRO || c.CANCELADA ? 'erro' : c.REPETIDA || c.PULADO || c.AGUARDE ? '' : 'ok');
+  mensagem(Object.entries(nomes).filter(([k]) => c[k]).map(([k, t]) => c[k] + ' ' + t).join(' · ') + '.', c.ERRO || c.CANCELADA ? 'erro' : c.REPETIDA || c.PULADO ? '' : 'ok');
 }
 
-$('xNota').onclick = () => {
-  const vs = marcadas(), lojas = [...new Set(vs.map(v => v.conta))].join(' e ');
-  painel(el('h2', null, 'Emitir ' + vs.length + ' nota(s) fiscal(is) — ' + lojas),
-    el('p', null, 'As notas saem de verdade pelo emissor do Mercado Livre. Se alguma destas vendas já teve nota emitida pelo UpSeller ou pelo Bling e ela não chegou ao Mercado Livre, desmarque: eu não enxergo as notas de lá.'),
-    el('div', {class: 'barra'}, el('button', {type: 'button', class: 'primario', onclick: () => rodar(() => emitir(vs))}, 'Emitir ' + vs.length + ' nota(s)'), el('button', {type: 'button', class: 'sec', onclick: fecharPainel}, 'Voltar')));
-};
-async function emitir(vs){
-  const q = quem(), max = Number(CFG.notas), res = []; fecharPainel();
-  for (let i = 0; i < vs.length; i += max) {
-    $('xProg').textContent = 'Emitindo notas: ' + i + ' de ' + vs.length + '… não feche a tela.';
-    const lote = vs.slice(i, i + max);
-    try { res.push(...(await json('/api/expedicao/nota', {confirmacao: CFG.confirma, quem: q, envios: lote.map(v => ({conta: v.conta, envio: v.envio}))})).resultados); }
-    catch (e) {                                  // caiu no meio: não repete, para não pedir a mesma nota de novo
-      res.push(...lote.map(v => ({envio: v.envio, status: 'AGUARDE', mensagem: 'Não sei se a nota saiu (' + e.message + '). Espere 10 minutos e emita de novo por aqui; eu confiro antes.'}))); break;
-    }
-  }
-  for (const r of res) { RESULT.set(r.envio, r); const v = VENDAS.get(r.envio); if (r.status === 'OK' && v) { v.sub = 'ready_to_print'; v.rotulo = 'Nota emitida, etiqueta a imprimir'; } }
-  SEL.clear(); await lerEstado(); desenhar();
-  resumo(res, {OK: 'nota(s) emitida(s)', AGUARDE: 'sem confirmação ainda', PULADO: 'pulada(s)', CANCELADA: 'cancelada(s)', ERRO: 'com erro (veja na linha)'});
-}
+$('xNota').onclick = () => rodar(() => puxar(PRAZO));
 
 const pedirImpressao = formato => {
   const vs = marcadas();

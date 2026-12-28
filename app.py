@@ -2049,7 +2049,7 @@ def api_vendas_raio_x():
         return _erro_fonte(exc)
 
 
-# ---------------------------------------------------------------- Expedição ML: nota, etiqueta, bipe (registro no banco de dados)
+# ---------------------------------------------------------------- Expedição ML: etiqueta e bipe (registro no banco de dados)
 def _erro_expedicao(exc):
     if isinstance(exc, banco.BancoIndisponivel):
         return jsonify(ok=False, error=str(exc)), 503
@@ -2069,8 +2069,8 @@ def _nome_pessoa(c, campo='quem', obrigatorio=True):
 
 @app.get('/expedicao')
 def expedicao_pagina():
-    return render_template('expedicao.html', abas=ABAS, ativa='expedicao', banco_ligado=banco.configurado(), max_imprimir=expedicao.MAX_IMPRIMIR, max_notas=expedicao.MAX_NOTAS,
-                           max_conferir=expedicao.MAX_CONFERIR, confirma_nota=expedicao.CONFIRMA_NOTA, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'))
+    return render_template('expedicao.html', abas=ABAS, ativa='expedicao', banco_ligado=banco.configurado(), max_imprimir=expedicao.MAX_IMPRIMIR,
+                           max_conferir=expedicao.MAX_CONFERIR, hoje=datetime.now(FUSO).strftime('%Y-%m-%d'))
 
 
 @app.get('/bipar')
@@ -2089,27 +2089,6 @@ def api_expedicao_estado():
         for i in range(0, len(lista), 500):
             estados.update(registro.ler(lista[i:i + 500]))
         return jsonify(ok=True, estados=estados, abertas=registro.abertas())
-    except Exception as exc:
-        return _erro_expedicao(exc)
-
-
-@app.post('/api/expedicao/nota')
-def api_expedicao_nota():
-    """ESCREVE no ML: emite a NF-e pelo emissor do Mercado Livre, uma por envio, relendo antes e conferindo depois."""
-    try:
-        c = request.get_json(silent=True) or {}
-        if c.get('confirmacao') != expedicao.CONFIRMA_NOTA:
-            raise envios.ArquivoInvalido('Falta confirmar a emissão das notas.')
-        quem, pares = _nome_pessoa(c), expedicao.validar_envios(c.get('envios'), expedicao.MAX_NOTAS)
-        acesso = {}
-        for conta in {p['conta'] for p in pares}:
-            tk = fontes.token(conta)
-            acesso[conta] = (tk, fontes._vendedor(conta, tk))
-        with ThreadPoolExecutor(3) as ex:
-            res = list(ex.map(lambda p: expedicao.emitir_nota(p['conta'], *acesso[p['conta']], p['envio'], quem), pares))
-        for r in res:
-            log.info('NOTA %s %s: %s', r['conta'], r['envio'], r['status'])
-        return jsonify(ok=True, somente_leitura=False, resultados=res)
     except Exception as exc:
         return _erro_expedicao(exc)
 
@@ -2179,7 +2158,7 @@ def api_expedicao_desfazer_bipe():
 
 CAB_HIST = ['Data e hora', 'O que aconteceu', 'Loja', 'Venda', 'Nº do envio', 'Quem', 'Autorizado por', 'Motivo', 'Detalhe']
 ACAO_ROTULO = {'IMPRESSA': 'Etiqueta impressa', 'REIMPRESSA': 'Etiqueta impressa de novo (autorizada)', 'IMPRESSAO_NAO_SAIU': 'Etiqueta não saiu', 'EMBALADA': 'Embalada', 'COLETADA': 'Entregue na coleta',
-               'CANCELADA': 'Venda cancelada', 'CANCELADA_SEPARADA': 'Pacote cancelado separado', 'BIPE_DESFEITO': 'Bipe desfeito', 'NF_PEDIDA': 'Nota pedida', 'NF_EMITIDA': 'Nota emitida', 'NF_ERRO': 'Nota recusada'}
+               'CANCELADA': 'Venda cancelada', 'CANCELADA_SEPARADA': 'Pacote cancelado separado', 'BIPE_DESFEITO': 'Bipe desfeito'}
 
 
 @app.post('/api/expedicao/historico')

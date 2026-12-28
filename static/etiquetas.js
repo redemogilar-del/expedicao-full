@@ -117,6 +117,7 @@ async function buscarMl(){
     if (i.venda) e.pedido = i.venda;
     e.coleta_dt = i.coleta_dt || '';
     e.erro_ml = i.erro || '';
+    e.cancelada = i.situacao === 'cancelada';
     EXTRAS[e.pagina] = {conta: i.conta || '', pedido: i.venda || '', coleta_dt: i.coleta_dt || ''};
   }
   const semConta = ETQS.filter(e => e.envio && e.plataforma === 'ML' && !e.pedido).length;
@@ -132,11 +133,11 @@ function agora(){   // data e hora da impressão: a mesma nos dois arquivos
 class JaGeradas extends Error { constructor(d){ super(d.error); this.dados = d; } }
 async function baixarPdf(rota, chave, padrao, impresso){
   const campos = {extras: JSON.stringify(EXTRAS), hora: $('eHora').value || '', impresso, pular: JSON.stringify(PULAR)};
-  if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; campos.reimpressao = '1'; if (ELISSON) campos.reimpresso_por = AUT.resp; }
+  if (AUT) { campos.autorizado_por = AUT.nome; campos.motivo = AUT.motivo; if (ELISSON || REIMPRESSAS) campos.reimpressao = '1'; if (ELISSON) campos.reimpresso_por = AUT.resp; }
   const r = await fetch(rota, {method: 'POST', body: formulario(campos)});
   if (r.status === 409) { let d = null; try { d = await r.json(); } catch (e) {} if (d && d.repetidas) throw new JaGeradas(d); }
   if (!r.ok || !(r.headers.get('Content-Type') || '').includes('pdf')) await resposta(r);
-  if (chave === 'envio') { REIMPRESSAS = Number(r.headers.get('X-Etiquetas-Reimpressas') || 0); MANTAS = Number(r.headers.get('X-Etiquetas-Manta') || 0); }
+  if (chave === 'envio') { REIMPRESSAS = Number(r.headers.get('X-Etiquetas-Reimpressas') || 0); MANTAS = Number(r.headers.get('X-Etiquetas-Manta') || 0); SEM_REGISTRO = Number(r.headers.get('X-Etiquetas-Sem-Registro') || 0); SEM_CONSULTA = Number(r.headers.get('X-Etiquetas-Sem-Consulta') || 0); }
   const blob = await r.blob();
   const nome = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?"?([^";]+)/);
   const a = ARQUIVOS[chave];
@@ -144,21 +145,32 @@ async function baixarPdf(rota, chave, padrao, impresso){
   a.url = URL.createObjectURL(blob); a.nome = nome ? decodeURIComponent(nome[1]) : padrao;
   baixar(chave);
 }
+let SEM_REGISTRO = 0, SEM_CONSULTA = 0;    // sem nº para anotar na planilha / sem onde conferir cancelamento (TikTok)
 let REIMPRESSAS = 0, MANTAS = 0, MANTA_FORA = [], BARRADAS = null;    // BARRADAS = etiquetas já geradas antes que ficaram esperando autorização
 // Gera as etiquetas do PDF. As que já foram geradas antes ficam barradas: as outras saem na hora e, para as barradas,
-// abre o quadro de autorização (nome + motivo); autorizadas, saem depois num PDF só delas.
+// abre o quadro de autorização (nome + motivo); autorizadas, saem depois num PDF só delas. Venda cancelada nunca sai.
+function textoCanceladas(lista){
+  if (!lista.length) return '';
+  const nomes = lista.map(x => (x.conta ? x.conta + ' ' : '') + (x.pedido || 'envio ' + x.envio) + (x.skus ? ' (' + x.skus + ')' : ''));
+  return 'NÃO EMBALE NEM ENVIE: ' + lista.length + ' venda(s) CANCELADA(S), a etiqueta não saiu: ' + nomes.slice(0, 15).join(' · ') + (nomes.length > 15 ? ' e mais ' + (nomes.length - 15) : '') + '. ';
+}
 async function gerar(){
   const impresso = agora(), reimpressao = !!AUT;
+  let canceladas = [];
   if (!reimpressao) { $('eAut').hidden = true; BARRADAS = null; PULAR = [...new Set([...PULAR, ...semSkuCerto()])]; }
-  progresso(reimpressao ? 'Gerando as etiquetas autorizadas…' : 'Conferindo na planilha se alguma etiqueta já foi gerada e montando o PDF (10x15)…', 75);
+  progresso(reimpressao ? 'Gerando as etiquetas autorizadas…' : 'Conferindo se alguma venda foi cancelada ou já teve etiqueta e montando o PDF (10x15)…', 75);
   try {
     await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   } catch (e) {
     if (!(e instanceof JaGeradas)) throw e;
     if (reimpressao) throw new Error(e.message);                 // nome/motivo recusados: mostra o motivo
-    BARRADAS = e.dados;
-    if (BARRADAS.repetidas.length >= BARRADAS.total) { progresso(null); pedirAutorizacao(); return; }   // todas repetidas: só o quadro
-    PULAR = [...new Set([...PULAR, ...BARRADAS.repetidas.map(x => x.pagina)])];                // as novas saem agora, sem as repetidas
+    canceladas = e.dados.canceladas || [];
+    for (const x of ETQS) if (canceladas.some(c => c.pagina === x.pagina)) x.cancelada = true;
+    if (canceladas.length) desenhar();
+    BARRADAS = e.dados.repetidas.length ? Object.assign(e.dados, {total: e.dados.total - canceladas.length, avisoCanceladas: textoCanceladas(canceladas)}) : null;
+    if (canceladas.length && !BARRADAS && canceladas.length >= e.dados.total) { progresso(null); PULAR = []; mensagem(textoCanceladas(canceladas) + 'Não há outra etiqueta para gerar neste PDF.', 'erro'); return; }
+    if (BARRADAS && BARRADAS.repetidas.length >= BARRADAS.total) { progresso(null); pedirAutorizacao(); return; }   // todas repetidas: só o quadro
+    PULAR = [...new Set([...PULAR, ...canceladas.map(x => x.pagina), ...e.dados.repetidas.map(x => x.pagina)])];   // as novas saem agora, sem as repetidas
     await baixarPdf(API_GERAR, 'envio', 'grande.pdf', impresso);
   }
   $('eBaixar').disabled = false;
@@ -173,14 +185,16 @@ async function gerar(){
   const mantaFora = MANTA_FORA.length ? 'Atenção: SKU de manta fora do padrão (' + MANTA_FORA.join(', ') + '): essa venda saiu SEM a etiqueta da metragem. Confira o SKU (exemplo certo: GEO2,15_100m2). ' : '';
   if (reimpressao) {
     BARRADAS = null; $('eAut').hidden = true;
-    mensagem(mantaFora + 'Pronto: ' + qtd + ' etiqueta(s) reimpressa(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '".' + manta + ' Se algum download não abriu, use os botões abaixo.', mantaFora ? '' : 'ok');
+    mensagem(mantaFora + 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) com autorização de ' + quem + ' (anotado na planilha). "' + ARQUIVOS.envio.nome + '" e "' + ARQUIVOS.conf.nome + '".' + manta + ' Se algum download não abriu, use os botões abaixo.', mantaFora ? '' : 'ok');
     return;
   }
   const txt = 'Pronto: ' + qtd + ' etiqueta(s) gerada(s) e anotada(s) na planilha (aba ' + ABA + '). "' + ARQUIVOS.envio.nome + '" (etiquetas 10x15 de envio) e "' + ARQUIVOS.conf.nome + '" (etiquetas 60x40 de conferência: 2 por venda, uma DENTRO e outra FORA da embalagem, mesma numeração). Impressas em ' + impresso + '.' + manta + ' Se algum download não abriu, use os botões abaixo (o navegador pode pedir para permitir vários downloads).';
-  const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) já tinham sido geradas antes e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
+  const barradas = BARRADAS ? 'Atenção: ' + BARRADAS.repetidas.length + ' etiqueta(s) ficaram barradas (já geradas antes ou sem conferência de cancelamento) e NÃO saíram nestes arquivos. Para gerar essas, peça a autorização no quadro abaixo. ' : '';
   const avisoElisson = (paradas ? 'Atenção: ' + paradas + ' etiqueta(s) NÃO saíram porque falta o SKU certo (veja o quadro abaixo). ' : '') + (COPIAS.length ? COPIAS.length + ' página(s) eram cópia de outra etiqueta deste mesmo PDF e saíram uma vez só. ' : '');
-  const atencao = avisoElisson + barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
-  mensagem(atencao + txt, atencao ? '' : 'ok');
+  const semConsulta = !ELISSON && SEM_CONSULTA ? SEM_CONSULTA + ' etiqueta(s) de TikTok ou sem número saíram sem conferir cancelamento: confira no UpSeller. ' : '';
+  const semRegistro = SEM_REGISTRO ? SEM_REGISTRO + ' etiqueta(s) sem nenhum número não foram anotadas: se saírem de novo, o painel não percebe. ' : '';
+  const atencao = textoCanceladas(canceladas) + semConsulta + semRegistro + avisoElisson + barradas + mantaFora + (semSku ? 'Atenção: ' + semSku + ' etiqueta(s) sem SKU (estão no fim). ' : '') + (AVISO_SHOPEE ? AVISO_SHOPEE + ' ' : '') + (AVISO_ML ? AVISO_ML + ' ' : '');
+  mensagem(atencao + txt, canceladas.length ? 'erro' : atencao ? '' : 'ok');
   if (BARRADAS) pedirAutorizacao(true);
 }
 function baixar(chave){ const f = ARQUIVOS[chave]; if (!f || !f.url) return; const a = el('a', {href: f.url, download: f.nome}); document.body.append(a); a.click(); a.remove(); }
@@ -193,17 +207,17 @@ $('eRefazer').onclick = () => { if (ARQ && !OCUPADO) { AUT = null; PULAR = []; g
 function pedirAutorizacao(novasSairam){
   const d = BARRADAS, corpo = $('eAutCorpo'); corpo.replaceChildren();
   for (const x of d.repetidas) {
-    const antes = x.vezes > 1 ? x.vezes + ' vezes, a última em ' + x.ultima : x.ultima;
+    const antes = !x.vezes ? 'Nunca' : x.vezes > 1 ? x.vezes + ' vezes, a última em ' + x.ultima : x.ultima;
     const quem = x.autorizado_por ? el('div', {class: 'suave pequeno'}, (x.reimpresso_por ? 'reimpresso por ' + x.reimpresso_por + ', ' : '') + 'autorizado por ' + x.autorizado_por + (x.motivo ? ': ' + x.motivo : '')) : null;
     corpo.append(el('tr', {}, el('td', {}, el('b', {}, x.seq)), el('td', {}, x.skus || '—'), el('td', {}, (x.conta ? x.conta + ' · ' : '') + (x.pedido || ('envio ' + x.envio))),
-      el('td', {}, antes, quem), el('td', {}, x.pagina + 1)));
+      el('td', {}, antes, quem, x.nao_conferida ? el('div', {class: 'erro pequeno'}, 'Não consegui conferir se a venda foi cancelada') : null), el('td', {}, x.pagina + 1)));
   }
-  const n = d.repetidas.length, novas = d.total - n;
-  $('eAutTxt').textContent = (novasSairam ? 'As ' + novas + ' etiqueta(s) novas já foram geradas. ' : '') + n + ' etiqueta(s) deste PDF já tinham sido geradas antes e ficaram barradas (veja abaixo). Para gerar essas de novo é preciso autorização: escreva ' + (ELISSON ? 'quem está reimprimindo, ' : '') + 'o nome de quem autoriza e o motivo. Tudo fica anotado na planilha e sai um PDF só com elas.';
+  const n = d.repetidas.length, novas = d.total - n, duvida = d.repetidas.filter(x => x.nao_conferida).length;
+  $('eAutTxt').textContent = (novasSairam ? 'As ' + novas + ' etiqueta(s) novas já foram geradas. ' : '') + n + ' etiqueta(s) deste PDF ficaram barradas (veja abaixo)' + (duvida ? '; em ' + duvida + ' não consegui conferir se a venda foi cancelada: olhe a venda no marketplace antes de autorizar' : ', porque já tinham sido geradas antes') + '. Para gerar essas é preciso autorização: escreva ' + (ELISSON ? 'quem está reimprimindo, ' : '') + 'o nome de quem autoriza e o motivo. Tudo fica anotado na planilha e sai um PDF só com elas.';
   $('eAutorizar').textContent = 'Autorizar e gerar as ' + n + ' barrada(s)';
   $('eAutErro').hidden = true;
   $('eAut').hidden = false;
-  if (!novasSairam) mensagem('Atenção: ' + (semSkuCerto().length ? 'as etiquetas com SKU certo já foram geradas antes e as outras ' + semSkuCerto().length + ' estão paradas por falta do SKU (veja os quadros abaixo).' : 'todas as etiquetas deste PDF já foram geradas antes.') + ' Nada foi baixado.', 'erro');
+  if (!novasSairam) mensagem((d.avisoCanceladas || '') + 'Atenção: ' + (duvida ? 'todas as outras etiquetas deste PDF ficaram barradas.' : semSkuCerto().length ? 'as etiquetas com SKU certo já foram geradas antes e as outras ' + semSkuCerto().length + ' estão paradas por falta do SKU (veja os quadros abaixo).' : 'todas as etiquetas deste PDF já foram geradas antes.') + ' Nada foi baixado.', 'erro');
   $('eAut').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 async function gerarDeNovo(){
@@ -301,7 +315,7 @@ function desenhar(resumo){
     if (e.sku_manual) skus.append(el('div', {class: 'suave pequeno'}, 'SKU preenchido por ' + e.sku_manual));
     const qtds = el('div', {}, ...e.itens.map(i => el('div', {}, i.qtd > 1 ? el('b', {}, i.qtd) : String(i.qtd))));
     const plat = ({ML: 'Mercado Livre', SHOPEE: 'Shopee', TIKTOK: 'TikTok'}[e.plataforma] || '—') + (e.conta && (ELISSON || e.plataforma === 'ML') ? ' · ' + e.conta : '');
-    const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null, e.erro_shopee ? el('div', {class: 'erro pequeno'}, 'Shopee: ' + e.erro_shopee) : null);
+    const ped = el('div', {}, e.pedido ? el('div', {}, e.pedido) : null, e.envio ? el('div', {class: 'suave pequeno'}, 'envio ' + e.envio) : null, e.erro_ml ? el('div', {class: 'suave pequeno'}, 'ML: ' + e.erro_ml) : null, e.erro_shopee ? el('div', {class: 'erro pequeno'}, 'Shopee: ' + e.erro_shopee) : null, e.cancelada ? el('div', {class: 'erro'}, el('b', {}, 'CANCELADA: não envie')) : null);
     corpo.append(el('tr', {}, el('td', {}, el('b', {}, e.seq)), el('td', {}, e.grupo), el('td', {}, skus), el('td', {}, qtds), el('td', {}, plat), el('td', {}, ped), el('td', {}, coletaTexto(e)), el('td', {}, e.pagina + 1)));
   }
   $('eResultado').hidden = false;

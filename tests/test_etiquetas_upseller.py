@@ -184,8 +184,19 @@ class PlanilhaGeradas:
         return {'gravados': len(regs)}
 
 
+def tudo_de_pe(teste):
+    """As vendas do PDF de teste estão de pé no ML e na Shopee (sem rede)."""
+    app_mod._SITUACAO.clear()
+    teste.addCleanup(app_mod._SITUACAO.clear)
+    for nome, falso in (('_ler_situacao_ml', lambda envios_, contas: {e: 'ok' for e in envios_}), ('_ler_situacao_shopee', lambda sns: {s: 'ok' for s in sns})):
+        p = mock.patch.object(app_mod, nome, side_effect=falso)
+        p.start()
+        teste.addCleanup(p.stop)
+
+
 class TestRotas(unittest.TestCase):
     def setUp(self):
+        tudo_de_pe(self)
         app_mod.app.config['TESTING'] = True
         self.c = app_mod.app.test_client()
         self.assertEqual(self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'}).status_code, 302)
@@ -222,7 +233,7 @@ class TestRotas(unittest.TestCase):
         with mock.patch.object(fontes, 'token', side_effect=lambda c: 'tk-' + c), mock.patch.object(fontes._SESS, 'get', side_effect=get):
             d = self.c.post('/api/etiquetas/ml', json={'envios': ['48648402000', '123']}).get_json()
         self.assertTrue(d['somente_leitura'])
-        self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'erro': ''})
+        self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'situacao': '', 'erro': ''})
         self.assertEqual(len(d['info']), 1)            # '123' não é nº de envio válido e nem é consultado
 
     def test_ml_pedido_pelos_itens_do_envio_e_conta_da_etiqueta_primeiro(self):
@@ -363,11 +374,102 @@ def pdf_shopee_padrao(pedidos):
     return doc.tobytes()
 
 
+class TestCanceladas(unittest.TestCase):
+    """Venda cancelada nunca sai; a que não deu para conferir só com autorização; duas gerações do mesmo PDF não passam juntas."""
+    ENVIO = '48648402000'
+
+    def setUp(self):
+        TestRotas.setUp(self)
+
+    _gerar = TestRotas._gerar
+
+    def _situacao(self, valor):
+        return mock.patch.object(app_mod, '_ler_situacao_ml', side_effect=lambda envios_, contas: {e: v for e in envios_ for v in [valor if e == self.ENVIO else 'ok'] if v})
+
+    def test_cancelada_nao_sai_nem_com_autorizacao(self):
+        with self._situacao('cancelada'):
+            for campos in ({}, {'autorizado_por': 'Ana', 'motivo': 'quero assim mesmo'}):
+                r = self._gerar(**campos)
+                self.assertEqual(r.status_code, 409)
+                d = r.get_json()
+                self.assertEqual(([x['envio'] for x in d['canceladas']], d['repetidas']), ([self.ENVIO], []))
+            self.assertEqual(self.planilha.linhas, [])
+            pag = d['canceladas'][0]['pagina']
+            r = self.c.post('/api/etiquetas/pequena', data={'arquivo': (io.BytesIO(self.pdf), 'etq.pdf')})
+            self.assertEqual(r.status_code, 400)
+            r = self._gerar(pular=json.dumps([pag]))                       # as outras saem
+            self.assertEqual((r.status_code, len(self.planilha.linhas)), (200, 4))
+            self.assertNotIn(self.ENVIO, {x['envio'] for x in self.planilha.linhas})
+
+    def test_cancelada_que_ja_saiu_aparece_so_como_cancelada(self):
+        self._gerar()
+        with self._situacao('cancelada'):
+            d = self._gerar().get_json()
+        self.assertEqual((len(d['canceladas']), len(d['repetidas']), d['total']), (1, 4, 5))
+
+    def test_nao_conferida_so_com_autorizacao(self):
+        with self._situacao(''):
+            d = self._gerar().get_json()
+            self.assertEqual([(x['envio'], x['nao_conferida'], x.get('vezes')) for x in d['repetidas']], [(self.ENVIO, True, None)])
+            r = self._gerar(autorizado_por='Ana', motivo='Conferi no ML')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('grande_07-12-2026', r.headers['Content-Disposition'])      # não é reimpressão
+        por_envio = {x['envio']: (x['tipo'], x['autorizado_por']) for x in self.planilha.linhas}
+        self.assertEqual((por_envio[self.ENVIO], por_envio['48648402001']), (('GERADA', 'Ana'), ('GERADA', '')))
+
+    def test_shopee_cancelada_e_fora_do_ar(self):
+        sn = '261208ABCD1234'
+        e = {'pagina': 0, 'plataforma': 'SHOPEE', 'pedido': sn}
+        with mock.patch.object(app_mod, '_ler_situacao_shopee', return_value={sn: 'cancelada'}):
+            self.assertEqual(app_mod._situacoes([e]), {0: 'cancelada'})
+        with mock.patch.object(app_mod, '_ler_situacao_shopee', return_value={}):
+            self.assertEqual(app_mod._situacoes([e, {'pagina': 1, 'plataforma': 'TIKTOK'}, {'pagina': 2, 'plataforma': 'SHOPEE', 'pedido': ''}]), {0: 'nao_conferida', 1: 'sem_consulta', 2: 'sem_consulta'})
+        with mock.patch.object(app_mod.shopee, 'detalhes', return_value={'A': {'order_status': 'IN_CANCEL'}, 'B': {'order_status': 'PROCESSED'}, 'C': {}}):
+            self.assertEqual(app_mod.shopee.situacoes(['A', 'B', 'C']), {'A': 'cancelada', 'B': 'ok'})
+
+    def test_leitura_da_tela_vale_e_vence(self):
+        app_mod._guarda_situacao([{'envio': self.ENVIO, 'situacao': 'cancelada'}, {'envio': '48648402001', 'situacao': ''}])
+        self.assertNotIn('48648402001', app_mod._SITUACAO)
+        e = [{'pagina': 0, 'plataforma': 'ML', 'envio': self.ENVIO}]
+        self.assertEqual(app_mod._situacoes(e), {0: 'cancelada'})
+        app_mod._SITUACAO[self.ENVIO] = ('cancelada', app_mod.time.monotonic() - app_mod.SITUACAO_VALE_S - 1)
+        self.assertEqual(app_mod._situacoes(e), {0: 'ok'})                 # venceu: leu de novo
+
+    def test_duas_geracoes_ao_mesmo_tempo(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        with mock.patch.object(fontes, 'etiquetas_geradas_consultar', side_effect=lambda i: (self.planilha.consultar(i), time.sleep(.2))[0]):
+            clientes = []
+            for _ in range(2):
+                c = app_mod.app.test_client()
+                c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'})
+                clientes.append(c)
+            with ThreadPoolExecutor(2) as ex:
+                st = list(ex.map(lambda c: c.post('/api/etiquetas/gerar', data={'arquivo': (io.BytesIO(self.pdf), 'e.pdf')}).status_code, clientes))
+        self.assertEqual((sorted(st), len(self.planilha.linhas)), ([200, 409], 5))
+
+    def test_situacao_do_envio_no_ml(self):
+        def ler(envio, pedidos, itens=()):
+            resp = {'/shipments/9': envio, '/shipments/9/items': [{'order_id': i} for i in itens]}
+            resp.update({'/orders/%s' % k: v for k, v in pedidos.items()})
+            with mock.patch.object(etiquetas, '_get', side_effect=lambda tk, c: (resp.get(c.replace('900000000', '9')), '')):
+                return etiquetas.info_envio_ml('900000000', {'ML19': 't'})['situacao']
+        env, bom, mau = {'status': 'ready_to_ship', 'order_id': 1}, {'status': 'paid'}, {'status': 'cancelled'}
+        self.assertEqual(ler(env, {1: bom}), 'ok')
+        self.assertEqual(ler(dict(env, status='cancelled'), {1: bom}), 'cancelada')
+        self.assertEqual(ler(env, {1: mau}, [1]), 'cancelada')
+        self.assertEqual(ler(env, {1: mau, 2: bom}, [1, 2]), 'ok')            # só parte do carrinho foi cancelada
+        self.assertEqual(ler(env, {1: mau, 2: dict(bom, shipping={'id': 7})}, [1, 2]), 'cancelada')
+        self.assertEqual(ler(env, {1: mau}, [1, 2]), '')                      # não leu o pedido 2: não dá para afirmar
+        self.assertEqual(ler(env, {}), '')
+
+
 class TestShopeePadrao(unittest.TestCase):
     """Etiqueta da Shopee sem SKU no PDF: reconhece a Shopee pelo nº do pedido e usa os produtos buscados na loja."""
     SN1, SN2 = '261208AR01HTB5', '261208BX02KUC6'
 
     def setUp(self):
+        tudo_de_pe(self)
         app_mod.app.config['TESTING'] = True
         self.c = app_mod.app.test_client()
         self.c.post('/login', data={'usuario': 'admin', 'senha': 'senha-de-teste'})

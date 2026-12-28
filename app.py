@@ -5,12 +5,12 @@ Todo o processamento é feito a partir dos arquivos enviados pela pessoa; nada �
 e nada é alterado no Mercado Livre.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import json
 import logging
 import os
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 from io import BytesIO
 from urllib.parse import urlparse
@@ -294,13 +294,81 @@ def api_etiquetas_ml():
             raise fontes.FonteIndisponivel(avisos[0] if avisos else 'Sem acesso ao Mercado Livre.')
         with ThreadPoolExecutor(max_workers=min(6, len(lista))) as ex:
             info = list(ex.map(lambda e: etiquetas.info_envio_ml(e, tokens, str(provavel.get(e) or '')), lista))
+        _guarda_situacao(info)
         return jsonify(ok=True, somente_leitura=True, info=info, avisos=avisos)
     except Exception as exc:
         return _erro_etiquetas(exc)
 
 
+# Situação de cada envio do ML lida há pouco (a tela acabou de consultar): evita ler tudo de novo ao gerar o PDF.
+# Só guarda resposta certa ('ok' ou 'cancelada'); o que não deu para saber é lido de novo.
+SITUACAO_VALE_S, MAX_CONFERIR_AO_GERAR = 600, 80
+_SITUACAO, _TRAVA_SITUACAO = {}, threading.Lock()
+
+
+def _guarda_situacao(infos):
+    agora = time.monotonic()
+    with _TRAVA_SITUACAO:
+        for k in [k for k, v in _SITUACAO.items() if agora - v[1] > SITUACAO_VALE_S]:
+            del _SITUACAO[k]
+        for i in infos:
+            if i.get('situacao'):
+                _SITUACAO[i['envio']] = (i['situacao'], agora)
+
+
+def _ler_situacao_ml(envios_, contas):
+    """{envio: 'ok' | 'cancelada'} lido AGORA no ML; envio que não deu para conferir fica de fora."""
+    tokens = {}
+    for conta in fontes.CONTAS:
+        try:
+            tokens[conta] = fontes.token(conta)
+        except Exception:
+            log.warning('Sem acesso à conta %s para conferir cancelamento', conta)
+    if not tokens:
+        return {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        info = list(ex.map(lambda e: etiquetas.info_envio_ml(e, tokens, contas.get(e) or ''), envios_))
+    _guarda_situacao(info)
+    return {i['envio']: i['situacao'] for i in info if i.get('situacao')}
+
+
+def _ler_situacao_shopee(pedidos):
+    try:
+        return shopee.situacoes(pedidos)
+    except Exception:
+        log.warning('Não consegui conferir cancelamento na Shopee')
+        return {}
+
+
+def _situacoes(etqs):
+    """{página: 'ok' | 'cancelada' | 'nao_conferida' | 'sem_consulta'}. nao_conferida = é do ML ou da Shopee e a resposta não veio
+    (só sai com autorização); sem_consulta = não há onde consultar (TikTok, etiqueta sem número)."""
+    ml = {e['envio']: e.get('conta') or '' for e in etqs if e.get('envio') and e.get('plataforma') in ('ML', '') and etiquetas._RE_NUM.match(str(e['envio']))}
+    agora = time.monotonic()
+    with _TRAVA_SITUACAO:
+        lidas = {k: _SITUACAO[k][0] for k in ml if k in _SITUACAO and agora - _SITUACAO[k][1] <= SITUACAO_VALE_S}
+    faltam = [k for k in ml if k not in lidas][:MAX_CONFERIR_AO_GERAR]
+    if faltam:
+        lidas.update(_ler_situacao_ml(faltam, ml))
+    sns = list(dict.fromkeys(e['pedido'] for e in etqs if e.get('plataforma') == 'SHOPEE' and shopee.numero_valido(e.get('pedido'))))
+    da_shopee = _ler_situacao_shopee(sns) if sns else {}
+    saida = {}
+    for e in etqs:
+        if e.get('plataforma') == 'SHOPEE':
+            sit = da_shopee.get(e.get('pedido')) or ('nao_conferida' if e.get('pedido') in sns else 'sem_consulta')
+        else:
+            sit = lidas.get(e.get('envio')) or ('nao_conferida' if e.get('plataforma') == 'ML' and e.get('envio') in ml else 'sem_consulta')
+        saida[e['pagina']] = sit
+    return saida
+
+
+def _resumo_etiqueta(e):
+    return {'pagina': e['pagina'], 'seq': e.get('seq'), 'pedido': e.get('pedido') or '', 'envio': e.get('envio') or '', 'conta': e.get('conta') or '',
+            'skus': ', '.join(x['sku'] for x in e.get('itens') or [])}
+
+
 MIN_AUTORIZA_NOME, MIN_AUTORIZA_MOTIVO = 2, 3
-_TRAVA_ELISSON = threading.Lock()
+_TRAVA_ELISSON, _TRAVA_ETIQUETAS = threading.Lock(), threading.Lock()
 _RE_IMPRESSO = re.compile(r'^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$')
 
 
@@ -376,6 +444,11 @@ def api_etiquetas_pequena():
     """Etiquetas 60x40 de conferência de devolução: 2 por venda (dentro e fora da embalagem), mesma ordem e numeração."""
     try:
         _, etqs, impresso = _form_etiquetas()
+        if request.form.get('prefixo') != 'elisson':
+            sit = _situacoes(etqs)
+            fora = [e['pagina'] for e in etqs if sit[e['pagina']] == 'cancelada']
+            if fora:
+                raise envios.ArquivoInvalido('Venda cancelada na página %s do PDF. Nada foi gerado: anexe o PDF de novo.' % _paginas_texto(fora))
         pdf = etiquetas.gerar_pequena(etqs, impresso)
         log.info('ETIQUETAS pequenas 60x40 geradas: %d vendas', len(etqs))
         return send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=_nome_arquivo(('elisson_' if request.form.get('prefixo') == 'elisson' else '') + ('pequena_reimpressao' if request.form.get('reimpressao') == '1' else 'pequena'), impresso))
@@ -388,7 +461,8 @@ def api_etiquetas_gerar():
     """Devolve o PDF novo (10x15): metade etiqueta original, metade SKU grande; em ordem de SKU.
 
     Antes, consulta na planilha (aba 'Etiquetas geradas') se alguma etiqueta já foi gerada. Se foi, só gera com
-    `autorizado_por` + `motivo` (senão responde 409 com a lista das repetidas). Depois de montar o PDF anota cada
+    `autorizado_por` + `motivo` (senão responde 409 com a lista das repetidas). Venda CANCELADA nunca sai (409 com `canceladas`,
+    mesmo com autorização) e a que não deu para conferir segue a regra da repetida: só com autorização. Depois de montar o PDF anota cada
     etiqueta na planilha; se a planilha falhar, o PDF não é entregue (nada sai sem registro). Nada muda no ML/UpSeller."""
     return _gerar_etiquetas(False)
 
@@ -401,7 +475,7 @@ def api_etiquetas_elisson_gerar():
 
 
 def _gerar_etiquetas(aba_elisson):
-    with (_TRAVA_ELISSON if aba_elisson else nullcontext()):       # duas pessoas com o mesmo PDF: a segunda já encontra o registro da primeira
+    with (_TRAVA_ELISSON if aba_elisson else _TRAVA_ETIQUETAS):       # duas pessoas com o mesmo PDF: a segunda já encontra o registro da primeira
         return _gerar_etiquetas_aba(aba_elisson)
 
 
@@ -413,31 +487,35 @@ def _gerar_etiquetas_aba(aba_elisson):
         resp_reimp = ' '.join((request.form.get('reimpresso_por') or '').split())[:80] if aba_elisson else ''
         consulta = fontes.etiquetas_elisson_consultar if aba_elisson else fontes.etiquetas_geradas_consultar
         registra = fontes.etiquetas_elisson_registrar if aba_elisson else fontes.etiquetas_geradas_registrar
+        sit = {} if aba_elisson else _situacoes(etqs)             # as vendas do Elisson são de contas que o painel não enxerga
+        canceladas = [_resumo_etiqueta(e) for e in etqs if sit.get(e['pagina']) == 'cancelada']
         chaves = [{'pedido': e.get('pedido') or '', 'envio': e.get('envio') or '', 'upseller': e.get('upseller') or ''} for e in etqs]
         consultar = [i for i, k in enumerate(chaves) if any(k.values())]
         achados = consulta([chaves[i] for i in consultar]) if consultar else {}
-        repetidas = {consultar[i]: v for i, v in achados.items()}
+        repetidas = {consultar[i]: v for i, v in achados.items() if sit.get(etqs[consultar[i]]['pagina']) != 'cancelada'}
+        duvida = {i for i, e in enumerate(etqs) if sit.get(e['pagina']) == 'nao_conferida'}
         faltam = (len(quem) < MIN_AUTORIZA_NOME or len(motivo) < MIN_AUTORIZA_MOTIVO or (aba_elisson and len(resp_reimp) < MIN_AUTORIZA_NOME))
-        if repetidas and faltam:
-            lista = [dict(v, pagina=etqs[i]['pagina'], seq=etqs[i].get('seq'), pedido=etqs[i].get('pedido') or '', envio=etqs[i].get('envio') or '',
-                          conta=etqs[i].get('conta') or '', skus=', '.join(x['sku'] for x in etqs[i].get('itens') or []))
-                     for i, v in sorted(repetidas.items())]
-            erro = ('%d de %d etiqueta(s) já foram geradas antes. Para gerar de novo, escreva %squem autoriza e o motivo, '
-                    'ou gere só as novas.' % (len(lista), len(etqs), 'quem está reimprimindo, ' if aba_elisson else ''))
-            if quem or motivo or resp_reimp:
+        if canceladas or ((repetidas or duvida) and faltam):
+            lista = [dict(repetidas.get(i) or {}, **_resumo_etiqueta(etqs[i]), nao_conferida=i in duvida)
+                     for i in sorted(set(repetidas) | duvida)] if faltam else []
+            erro = ('%d de %d etiqueta(s) já foram geradas antes%s. Para gerar, escreva %squem autoriza e o motivo, '
+                    'ou gere só as novas.' % (len(lista), len(etqs), ' ou não puderam ser conferidas (cancelamento)' if duvida else '', 'quem está reimprimindo, ' if aba_elisson else ''))
+            if canceladas:
+                erro = 'Venda cancelada na página %s do PDF: a etiqueta não sai. Anexe o PDF de novo.' % _paginas_texto(x['pagina'] for x in canceladas)
+            elif quem or motivo or resp_reimp:
                 erro = ('Para gerar de novo, escreva o seu nome (quem reimprime), o nome de quem autoriza e o motivo (2 letras ou mais nos nomes, 3 no motivo).'
                         if aba_elisson else 'Para gerar de novo, escreva o nome de quem autoriza (2 letras ou mais) e o motivo (3 letras ou mais).')
-            return jsonify(ok=False, error=erro, repetidas=lista, total=len(etqs)), 409
+            return jsonify(ok=False, error=erro, repetidas=lista, canceladas=canceladas, total=len(etqs)), 409
         pdf = etiquetas.gerar(dados, etqs, em_pe=request.form.get('deitada') != '1', impresso=impresso)
         nome = _nome_arquivo(('elisson_' if aba_elisson else '') + ('grande_reimpressao' if repetidas else 'grande'), impresso)
         regs = []
         for i, e in enumerate(etqs):
             if not any(chaves[i].values()):
                 continue
-            reimp = i in repetidas
+            reimp, autorizada = i in repetidas, i in repetidas or i in duvida
             reg = dict(chaves[i], tipo='REIMPRESSAO' if reimp else 'GERADA', conta=e.get('conta') or '', plataforma=e.get('plataforma') or '',
                        skus=elisson.texto_skus(e), arquivo=nome,
-                       autorizado_por=quem if reimp else '', motivo=motivo if reimp else '')
+                       autorizado_por=quem if autorizada else '', motivo=motivo if autorizada else '')
             if aba_elisson:
                 reg['reimpresso_por'] = resp_reimp if reimp else ''
                 reg['qtd'] = elisson.quantidade(e)
@@ -449,6 +527,7 @@ def _gerar_etiquetas_aba(aba_elisson):
         resp = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=nome)
         resp.headers['X-Etiquetas-Reimpressas'] = str(len(repetidas))
         resp.headers['X-Etiquetas-Sem-Registro'] = str(len(etqs) - len(regs))
+        resp.headers['X-Etiquetas-Sem-Consulta'] = str(sum(1 for v in sit.values() if v == 'sem_consulta'))
         resp.headers['X-Etiquetas-Manta'] = str(etiquetas.resumo(etqs)['mantas'])
         return resp
     except Exception as exc:

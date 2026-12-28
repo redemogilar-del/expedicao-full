@@ -248,6 +248,11 @@ def itens_etiqueta(sns):
     return saida
 
 
+def situacoes(sns):
+    """{order_sn: 'cancelada' | 'ok'} para a aba Etiquetas UpSeller. Só leitura. Pedido que a Shopee não devolver fica de fora."""
+    return {sn: 'cancelada' if str(o['order_status']) in ('CANCELLED', 'IN_CANCEL', 'INVALID') else 'ok' for sn, o in detalhes(sns).items() if o.get('order_status')}
+
+
 def rendas(sns):
     """{order_sn: order_income} — o que a Shopee vai pagar e o que descontou (get_escrow_detail_batch, 50 por vez).
     Pedido que a Shopee não devolver fica de fora (vira "Sem dados")."""

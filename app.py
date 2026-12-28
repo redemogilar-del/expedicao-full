@@ -27,6 +27,7 @@ import aprendizado
 import conhecimento
 import divididas
 import elisson
+import espelho
 import expedicao
 import fontes
 import precos
@@ -1058,6 +1059,34 @@ def api_vendas_pedidos():
         return _erro_leitura(exc)
 
 
+@app.post('/api/vendas/espelho')
+def api_vendas_espelho():
+    """SOMENTE LEITURA: vendas a enviar da cópia guardada no servidor (só ML). Responde na hora; o que está velho é relido em segundo plano.
+
+    `versao` = a da última resposta: se nada mudou volta `igual: true`, sem as linhas."""
+    try:
+        c = request.get_json(silent=True) or {}
+        contas = c.get('contas')
+        if not isinstance(contas, list) or not contas or len(contas) > 2 or any(x not in fontes.CONTAS for x in contas) or len(set(contas)) != len(contas):
+            raise envios.ArquivoInvalido('Escolha a conta do Mercado Livre (ML19 ou ML44).')
+        etapa, prazo, hoje = c.get('etapa', 'todos'), c.get('prazo', ''), datetime.now(FUSO).strftime('%Y-%m-%d')
+        if etapa not in fontes.ETAPAS_ENVIO:
+            raise envios.ArquivoInvalido('Etapa do envio inválida.')
+        if prazo not in ('', 'hoje', 'proximos', 'atrasadas'):
+            raise envios.ArquivoInvalido('Prazo inválido.')
+        situacao = espelho.situacao(contas, c.get('forcar') is True)
+        saida = {'contas': situacao, 'pronto': all(s['pronto'] for s in situacao.values())}
+        if saida['pronto']:
+            saida['versao'] = '|'.join([hoje, prazo, etapa] + [k + s['versao'] for k, s in situacao.items()])
+            saida['igual'] = saida['versao'] == c.get('versao')
+            if not saida['igual']:
+                saida['itens'] = espelho.linhas(contas, etapa, vence_ate=hoje if prazo == 'hoje' else None, vence_apos=hoje if prazo == 'proximos' else None,
+                                                atraso_antes=hoje if prazo == 'atrasadas' else None)
+        return jsonify(ok=True, somente_leitura=True, **saida)
+    except Exception as exc:
+        return _erro_leitura(exc)
+
+
 def _conta_da_loja(nome):
     n = str(nome or '')
     if 'shopee' in n.lower():
@@ -1606,6 +1635,7 @@ def api_vendas_preco_aplicar():
                 ok, lido = precos.enviar_preco(tk, item, novo)
                 r.update(status='OK' if ok else 'PENDENTE', preco_anterior=a['preco_atual'], preco_novo=a['preco_novo'], verificado=lido,
                          mensagem='Preço alterado e confirmado no Mercado Livre.' if ok else 'Enviado, mas o Mercado Livre ainda não confirmou. Confira no anúncio.')
+                espelho.esquecer_preco(conta, mlb)
                 log.info('PREÇO %s %s: %s -> %s (lido %s) %s', conta, mlb, atual, novo, lido, r['status'])
             except precos.Bloqueio as exc:
                 r['mensagem'] = str(exc)

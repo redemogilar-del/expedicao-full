@@ -809,49 +809,72 @@ PEQ_L, PEQ_A = 60 * MM, 40 * MM          # etiqueta pequena 60x40 mm, deitada (e
 PEQ_ITENS = 3                            # produtos por etiqueta pequena (mais que isso continua numa 2ª, "parte 2/2")
 
 
+def _sku_cheio(pg, rect, sku, max_linhas=3, estica=1.6):
+    """SKU ocupando a caixa inteira: escolhe o nº de linhas que deixa a letra maior e estica a letra na altura (até
+    `estica` vezes) para não sobrar espaço em branco."""
+    melhor = None
+    for n in range(1, max_linhas + 1):
+        tam, linhas = _cabe(sku, NEGRITO, rect.width, 9999, 60, 4, n, True)
+        if len(linhas) > n or len(''.join(linhas).replace(' ', '')) < len(sku.replace(' ', '')):
+            continue
+        alt = min(rect.height / len(linhas) / 1.04, tam * estica)       # altura da letra; 1,04 = do alto até embaixo do "_"
+        tam = min(tam, alt)
+        if melhor is None or tam * alt > melhor[0] * 1.08:
+            melhor = (tam * alt, tam, alt, linhas)
+    if melhor is None:
+        _texto_caixa(pg, rect, sku, NEGRITO, 40, 4, centro=True, max_linhas=max_linhas + 1, sku=True)
+        return
+    _, tam, alt, linhas = melhor
+    y = rect.y0 + (rect.height - alt * 1.04 * len(linhas)) / 2
+    for ln in linhas:
+        ponto = fitz.Point(rect.x0 + (rect.width - _larg(ln, NEGRITO, tam)) / 2, y + alt * 0.77)
+        pg.insert_text(ponto, ln, fontname=NEGRITO, fontsize=tam, morph=(ponto, fitz.Matrix(1, alt / tam)))
+        y += alt * 1.04
+
+
 def _desenha_pequena(pg, e, total, via, itens, parte, partes, impresso):
-    """Etiqueta 60x40 (deitada) de conferência de devolução: só SKU e quantidade, o maior possível; em letra miúda o nº
-    da sequência, a conta, dentro/fora, o pedido e a data/hora da impressão."""
-    m = 1.5 * MM
+    """Etiqueta 60x40 (deitada) de conferência de devolução, ocupando o papel todo (pedido do dono, 29/12/2026: a letra
+    saía pequena): SKU de ponta a ponta, embaixo a faixa da quantidade; em cima o nº da sequência, a conta e dentro/fora;
+    no rodapé o pedido e a data/hora da impressão."""
+    m = 1.2 * MM
     x0, y0, x1, y1 = m, m, PEQ_L - m, PEQ_A - m
-    larg = x1 - x0
     # cabeçalho: Nº x/N (+ parte)   ML19   DENTRO
     seq = 'Nº %d/%d' % (e.get('seq', 0), total) + (' (%d/%d)' % (parte, partes) if partes > 1 else '')
-    pg.insert_text((x0, y0 + 6), seq, fontname=NEGRITO, fontsize=6.5)
+    pg.insert_text((x0, y0 + 8.4), seq, fontname=NEGRITO, fontsize=9.5)
     onde = VIAS_CONFERENCIA[via - 1]
-    tw = _larg(onde, NEGRITO, 6.5)
-    pg.draw_rect(fitz.Rect(x1 - tw - 3, y0, x1, y0 + 7.8), color=(0, 0, 0), fill=(0, 0, 0), width=0)
-    pg.insert_text((x1 - tw - 1.5, y0 + 6.2), onde, fontname=NEGRITO, fontsize=6.5, color=(1, 1, 1))
+    tw = _larg(onde, NEGRITO, 9.5)
+    pg.draw_rect(fitz.Rect(x1 - tw - 4, y0, x1, y0 + 10.6), color=(0, 0, 0), fill=(0, 0, 0), width=0)
+    pg.insert_text((x1 - tw - 2, y0 + 8.7), onde, fontname=NEGRITO, fontsize=9.5, color=(1, 1, 1))
     conta = e.get('conta') or ({'ML': 'ML'}.get(e.get('plataforma'), '') or '?')
-    x_conta = x0 + _larg(seq, NEGRITO, 6.5) + 3
-    _texto_caixa(pg, fitz.Rect(x_conta, y0, x1 - tw - 5, y0 + 8), conta, NEGRITO, 6.5, 4, max_linhas=1)
+    x_conta = x0 + _larg(seq, NEGRITO, 9.5) + 5
+    _texto_caixa(pg, fitz.Rect(x_conta, y0, x1 - tw - 6, y0 + 11), conta, NEGRITO, 9.5, 4, max_linhas=1)
     # rodapé: pedido · impresso
     ped = e.get('pedido') or (('Envio ' + e['envio']) if e.get('envio') else '')
     rod = ' · '.join(x for x in (('Pedido ' + ped) if ped and not ped.startswith('Envio') else ped, impresso) if x)
     if rod:
-        _texto_caixa(pg, fitz.Rect(x0, y1 - 6.5, x1, y1), texto_legivel(rod), FONTE, 5.5, 3.5, centro=True, max_linhas=1)
-    pg.draw_line((x0, y0 + 9), (x1, y0 + 9), color=(0, 0, 0), width=0.6)
-    pg.draw_line((x0, y1 - 7.5), (x1, y1 - 7.5), color=(0, 0, 0), width=0.6)
-    corpo = fitz.Rect(x0, y0 + 10.5, x1, y1 - 9)
+        _texto_caixa(pg, fitz.Rect(x0, y1 - 9, x1, y1), texto_legivel(rod), FONTE, 7.7, 4, centro=True, max_linhas=1)
+    pg.draw_line((x0, y0 + 11.8), (x1, y0 + 11.8), color=(0, 0, 0), width=0.6)
+    corpo = fitz.Rect(x0, y0 + 13, x1, y1 - 10)
     if not itens:
-        _texto_caixa(pg, corpo, 'SKU NÃO VEIO NA ETIQUETA DO UPSELLER', NEGRITO, 16, 5, centro=True, max_linhas=4)
+        _texto_caixa(pg, corpo, 'SKU NÃO VEIO NA ETIQUETA DO UPSELLER', NEGRITO, 24, 5, centro=True, max_linhas=4)
         return
-    if len(itens) == 1:          # SKU à esquerda, o maior possível; quantidade numa caixa à direita
-        it = itens[0]
-        lq = min(corpo.height, larg * 0.3)
-        q = fitz.Rect(corpo.x1 - lq, corpo.y0 + (corpo.height - lq) / 2, corpo.x1, corpo.y0 + (corpo.height + lq) / 2)
-        _texto_caixa(pg, fitz.Rect(corpo.x0, corpo.y0, q.x0 - 3, corpo.y1), it['sku'], NEGRITO, 40, 5, centro=True, max_linhas=3, sku=True)
-        _qtd(pg, q, it['qtd'], it['qtd'] > 1)
+    if len(itens) == 1:          # SKU de ponta a ponta; embaixo a faixa da quantidade (preta quando é mais de 1)
+        qtd = itens[0]['qtd']
+        q = fitz.Rect(corpo.x0, corpo.y1 - 21, corpo.x1, corpo.y1)
+        _sku_cheio(pg, fitz.Rect(corpo.x0, corpo.y0, corpo.x1, q.y0 - 2), itens[0]['sku'])
+        pg.draw_rect(q, color=(0, 0, 0), fill=(0, 0, 0) if qtd > 1 else None, width=1.2)
+        _texto_caixa(pg, q, '%s %s' % (qtd, 'UNIDADE' if qtd == 1 else 'UNIDADES'), NEGRITO, 18, 6,
+                     (1, 1, 1) if qtd > 1 else (0, 0, 0), centro=True, max_linhas=1)
         return
     h = corpo.height / len(itens)
     for n, it in enumerate(itens):
         r = fitz.Rect(corpo.x0, corpo.y0 + n * h, corpo.x1, corpo.y0 + (n + 1) * h)
         if n:
             pg.draw_line((r.x0, r.y0), (r.x1, r.y0), color=(0, 0, 0), width=0.8, dashes='[2 1.5] 0')
-        lq = min(h - 2, 30) * 1.4
-        q = fitz.Rect(r.x1 - lq, r.y0 + 1, r.x1, r.y1 - 1)
-        _qtd(pg, q, it['qtd'], it['qtd'] > 1)
-        _texto_caixa(pg, fitz.Rect(r.x0, r.y0 + 1, q.x0 - 2, r.y1 - 1), it['sku'], NEGRITO, 22, 4, max_linhas=2, sku=True)
+        q = fitz.Rect(r.x1 - 32, r.y0 + 1.5, r.x1, r.y1 - 1.5)
+        pg.draw_rect(q, color=(0, 0, 0), fill=(0, 0, 0) if it['qtd'] > 1 else None, width=1)
+        _texto_caixa(pg, q, str(it['qtd']), NEGRITO, 26, 6, (1, 1, 1) if it['qtd'] > 1 else (0, 0, 0), centro=True, max_linhas=1)
+        _sku_cheio(pg, fitz.Rect(r.x0, r.y0 + 1.5, q.x0 - 3, r.y1 - 1.5), it['sku'], max_linhas=2)
 
 
 def gerar_pequena(etqs, impresso=''):

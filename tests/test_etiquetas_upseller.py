@@ -139,6 +139,22 @@ class TestLeitura(unittest.TestCase):
         self.assertIn('03/12/2026 22:55', t0)               # data e hora da impressão
         self.assertNotIn('Envio: 486', t0)                  # sem a etiqueta original: só SKU e quantidade
 
+    def test_pequena_preenche_o_papel_e_nada_sai_da_borda(self):
+        """Pedido do dono (29/12/2026): a letra saía pequena; o SKU vai de ponta a ponta e nada passa da borda."""
+        casos = [[('GEO2,15_20m2', 1)], [('DROP_BP50_10m2', 3)], [('KIT_MANTA_LIQUIDA_BRANCA_18KG_COM_TELA', 1)], [('A', 1)],
+                 [('SEMSEPARADORNENHUMMUITOCOMPRIDO1234567890', 120)], [('SUPER_PRO_MARF_100ml', 1), ('GEO2,30_50m2', 2), ('DRENO_100_10', 12)]]
+        for itens in casos:
+            e = {'seq': 1, 'conta': 'ML19', 'pedido': '2000016592931235', 'itens': [{'sku': s, 'qtd': q} for s, q in itens]}
+            pg = fitz.open(stream=etiquetas.gerar_pequena([e], '29/12/2026 09:00'), filetype='pdf')[0]
+            junto = ''.join(pg.get_text().split())
+            for s, _ in itens:
+                self.assertIn(s, junto)
+            for w in pg.get_text('words'):
+                self.assertTrue(w[0] >= 1 and w[2] <= pg.rect.width - 1, w)
+        larg = max(w[2] - w[0] for w in fitz.open(stream=etiquetas.gerar_pequena(
+            [{'seq': 1, 'conta': 'ML19', 'itens': [{'sku': 'DROP_BP50_10m2', 'qtd': 3}]}]), filetype='pdf')[0].get_text('words'))
+        self.assertGreater(larg, 50 * MM)
+
     def test_pequena_venda_com_4_produtos_vira_2_partes(self):
         e = {'seq': 1, 'conta': 'ML19', 'itens': [{'sku': 'A_%d' % n, 'qtd': n} for n in range(1, 5)]}
         doc = fitz.open(stream=etiquetas.gerar_pequena([e]), filetype='pdf')

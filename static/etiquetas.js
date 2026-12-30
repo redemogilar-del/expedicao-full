@@ -119,6 +119,13 @@ async function buscarMl(){
     e.erro_ml = i.erro || '';
     e.cancelada = i.situacao === 'cancelada';
     EXTRAS[e.pagina] = {conta: i.conta || '', pedido: i.venda || '', coleta_dt: i.coleta_dt || ''};
+    // PDF do UpSeller sem SKU: o servidor completa com o SKU do pedido no ML (só pedido de 1 produto, mesma quantidade)
+    const novo = (i.itens || [])[0], atual = e.itens.length === 1 ? e.itens[0] : null;
+    if (novo && i.itens.length === 1 && (!e.itens.length || (atual && !atual.sku_original && atual.qtd === novo.qtd))) {
+      EXTRAS[e.pagina].itens = i.itens;
+      e.itens = [{sku_original: novo.sku, sku: novo.sku, variacao: atual ? atual.variacao : novo.variacao, descricao: novo.descricao, qtd: novo.qtd}];
+      e.sku_do_ml = true;
+    }
   }
   const semConta = ETQS.filter(e => e.envio && e.plataforma === 'ML' && !e.pedido).length;
   desenhar();

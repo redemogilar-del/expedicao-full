@@ -240,7 +240,7 @@ class TestRotas(unittest.TestCase):
         with mock.patch.object(fontes, 'token', side_effect=lambda c: 'tk-' + c), mock.patch.object(fontes._SESS, 'get', side_effect=get):
             d = self.c.post('/api/etiquetas/ml', json={'envios': ['48648402000', '123']}).get_json()
         self.assertTrue(d['somente_leitura'])
-        self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'situacao': '', 'erro': ''})
+        self.assertEqual(d['info'][0], {'envio': '48648402000', 'conta': 'ML44', 'pedido': '2000011', 'venda': '2000099', 'coleta_dt': '2026-11-28T14:00', 'situacao': '', 'erro': '', 'itens': []})
         self.assertEqual(len(d['info']), 1)            # '123' não é nº de envio válido e nem é consultado
 
     def test_ml_pedido_pelos_itens_do_envio_e_conta_da_etiqueta_primeiro(self):
@@ -503,7 +503,7 @@ class TestShopeePadrao(unittest.TestCase):
 
     def test_sku_do_pdf_manda(self):
         pdf = pdf_upseller([('SHOPEE', [('ACR_05 / Acrilico 5L', '', 1)]), ('ML', None)])
-        x = {str(p): {'itens': [{'sku': 'OUTRO', 'qtd': 9}]} for p in (0, 1)}
+        x = {'0': {'itens': [{'sku': 'OUTRO', 'qtd': 9}]}}
         self.assertEqual([[i['sku'] for i in e['itens']] for e in etiquetas.aplicar_extras(etiquetas.ler(pdf), x)], [['ACR_05'], []])
 
     def test_rotas_ler_gerar_e_pequena(self):
@@ -845,6 +845,45 @@ class TestEtiquetaManta(unittest.TestCase):
         self.assertIn('12.345,55 m² ÷ 2,15 m = 5.742,12 m', t[1])
         for w in doc[1].get_text('words'):
             self.assertTrue(w[0] >= 4 * MM - 1 and w[2] <= 96 * MM + 1, w)
+
+
+class TestSkuDoPedidoML(unittest.TestCase):
+    """UpSeller imprimiu a etiqueta do ML sem SKU (30/12/2026, Chuva de Prata): o site completa com o SKU do pedido no ML."""
+    SKU = 'K0R@T0N£_BO86_!MP£R_B@_SVNL_2OKG_CHUV@_D£_PR@T@'
+
+    def pedido(self, n=1, q=1):
+        it = {'item': {'seller_sku': self.SKU, 'title': 'Tinta Suvinil 18kg'}, 'quantity': q}
+        return {'order_items': [it] * n}
+
+    def test_itens_do_pedido_so_com_um_produto(self):
+        self.assertEqual(etiquetas.itens_do_pedido_ml(self.pedido())[0]['sku'], self.SKU)
+        self.assertEqual(etiquetas.itens_do_pedido_ml(self.pedido(2)), [])
+        self.assertEqual(etiquetas.itens_do_pedido_ml(None), [])
+        self.assertEqual(etiquetas.itens_do_pedido_ml({'order_items': [{'item': {}, 'quantity': 1}]}), [])
+
+    def test_completa_etiqueta_sem_produto_e_com_produto_sem_sku(self):
+        itens = etiquetas.itens_do_pedido_ml(self.pedido())
+        e = {'plataforma': 'ML', 'itens': []}
+        self.assertTrue(etiquetas._completar_sku_ml(e, itens))
+        self.assertEqual((e['itens'][0]['sku'], e['grupo']), ('KORATONE_BO86_IMPER_BA_SVNL_20KG_CHUVA_DE_PRATA', 'KORATONE'))
+        vazio = {'plataforma': 'ML', 'itens': [{'sku_original': '', 'sku': '(sem SKU)', 'variacao': 'Fosco', 'descricao': '', 'qtd': 1}]}
+        self.assertTrue(etiquetas._completar_sku_ml(vazio, itens))
+        self.assertEqual((vazio['itens'][0]['sku'], vazio['itens'][0]['variacao']), ('KORATONE_BO86_IMPER_BA_SVNL_20KG_CHUVA_DE_PRATA', 'Fosco'))
+
+    def test_nunca_troca_sku_do_pdf_nem_quantidade_diferente(self):
+        itens = etiquetas.itens_do_pedido_ml(self.pedido())
+        com_sku = {'plataforma': 'ML', 'itens': [{'sku_original': 'ACR_05', 'sku': 'ACR_05', 'qtd': 1}]}
+        self.assertFalse(etiquetas._completar_sku_ml(com_sku, itens))
+        self.assertEqual(com_sku['itens'][0]['sku'], 'ACR_05')
+        outra_qtd = {'plataforma': 'ML', 'itens': [{'sku_original': '', 'sku': '(sem SKU)', 'qtd': 2}]}
+        self.assertFalse(etiquetas._completar_sku_ml(outra_qtd, itens))
+
+    def test_aplicar_extras_so_no_ml(self):
+        pdf = pdf_upseller([('ML', None)])
+        itens = etiquetas.itens_do_pedido_ml(self.pedido())
+        etqs = etiquetas.aplicar_extras(etiquetas.ler(pdf), {'0': {'conta': 'ML19', 'itens': itens}})
+        self.assertEqual([i['qtd'] for i in etqs[0]['itens']], [1])
+        self.assertTrue(etqs[0]['itens'][0]['sku'].startswith('KORATONE'))
 
 
 if __name__ == '__main__':

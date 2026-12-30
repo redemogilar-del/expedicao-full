@@ -952,7 +952,7 @@ def info_envio_ml(envio, tokens, conta_provavel=''):
     """{envio, conta, pedido, venda, coleta_dt, situacao, erro}: acha de qual conta é o envio (só a dona lê) e o nº da venda
     (carrinho/pack_id quando houver, que é o nº que o ML mostra em Vendas; senão o id do pedido).
     `tokens` = {conta: token}; a conta lida na etiqueta (`conta_provavel`) é tentada primeiro."""
-    saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'situacao': '', 'erro': ''}
+    saida = {'envio': envio, 'conta': '', 'pedido': '', 'venda': '', 'coleta_dt': '', 'situacao': '', 'erro': '', 'itens': []}
     if not _RE_NUM.match(str(envio or '')):
         saida['erro'] = 'nº de envio inválido'
         return saida
@@ -972,6 +972,7 @@ def info_envio_ml(envio, tokens, conta_provavel=''):
             saida['pedido'] = ped
             od, _ = _get(tk, '/orders/%s' % ped)
             saida['venda'] = str((od or {}).get('pack_id') or ped)
+            saida['itens'] = itens_do_pedido_ml(od)
             saida['situacao'] = _situacao_envio(tk, envio, sh, ped, od)
         else:
             saida['situacao'] = 'cancelada' if str(sh.get('status') or '').lower() in ('cancelled', 'canceled') else ''
@@ -979,6 +980,39 @@ def info_envio_ml(envio, tokens, conta_provavel=''):
         return saida
     saida['erro'] = 'não consegui ler o envio no Mercado Livre (%s)' % (saida['erro'] or 'sem resposta')
     return saida
+
+
+def itens_do_pedido_ml(od):
+    """Produto do pedido do ML com o SKU que o ML guardou na venda (`seller_sku`; se não vier, o `seller_custom_field`). Só devolve
+    quando o pedido tem UM produto: é para completar a etiqueta que o UpSeller imprimiu sem SKU (30/12/2026); pedido com vários
+    produtos não é usado, para nunca juntar o produto errado."""
+    itens = (od or {}).get('order_items') if isinstance(od, dict) else None
+    if not isinstance(itens, list) or len(itens) != 1 or not isinstance(itens[0], dict):
+        return []
+    it = itens[0]
+    item = it.get('item') if isinstance(it.get('item'), dict) else {}
+    sku = str(item.get('seller_sku') or item.get('seller_custom_field') or '').strip()[:100]
+    q = it.get('quantity')
+    if not sku or isinstance(q, bool) or not isinstance(q, int) or not 1 <= q <= 9999:
+        return []
+    var = ', '.join(str(a.get('value_name') or '') for a in (item.get('variation_attributes') or []) if isinstance(a, dict))
+    return [{'sku': sku, 'qtd': q, 'variacao': var[:120], 'descricao': str(item.get('title') or '')[:200]}]
+
+
+def _completar_sku_ml(e, lista):
+    """Etiqueta do ML que veio do UpSeller sem produto, ou com o produto sem SKU: usa o do pedido no ML. Só quando é UM produto
+    e a quantidade da etiqueta confere com a do pedido. Devolve True se completou."""
+    novos = _itens_extras(lista)
+    if len(novos) != 1:
+        return False
+    atuais = e.get('itens') or []
+    if atuais and not (len(atuais) == 1 and not str(atuais[0].get('sku_original') or '').strip() and atuais[0].get('qtd') == novos[0]['qtd']):
+        return False
+    if atuais:
+        novos[0]['variacao'] = atuais[0].get('variacao') or novos[0]['variacao']
+        novos[0]['descricao'] = atuais[0].get('descricao') or novos[0]['descricao']
+    e.update(itens=novos, total_itens=novos[0]['qtd'], grupo=_grupo_dos_itens(novos), lido=True, sku_do_ml=True)
+    return True
 
 
 # ---------------------------------------------------------------- junta o que a tela mandou
@@ -1036,6 +1070,8 @@ def aplicar_extras(etqs, extras, hora=''):
             itens = _itens_extras(x.get('itens'))
             if itens:
                 e.update(itens=itens, total_itens=sum(i['qtd'] for i in itens), grupo=_grupo_dos_itens(itens), lido=True)
+        if e.get('plataforma') == 'ML' and x.get('itens'):
+            _completar_sku_ml(e, x.get('itens'))
         col = texto_coleta(x.get('coleta_dt'), hora)
         if col:
             e['coleta'] = col
